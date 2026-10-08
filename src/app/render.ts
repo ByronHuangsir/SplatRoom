@@ -268,8 +268,12 @@ const downloadFile = (data: ArrayBuffer | Uint8Array<ArrayBuffer>, filename: str
     const el = document.createElement('a');
     el.download = filename;
     el.href = url;
+    document.body.appendChild(el);
     el.click();
-    window.URL.revokeObjectURL(url);
+    el.remove();
+    // 延迟释放 blob URL：立即 revoke 会让紧密循环里的部分下载还没开始就被撤销
+    // （实测旋转台 PNG 序列 12 帧只落地 10 帧）。给浏览器时间接管 blob 再清理。
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 };
 
 // Pick an output folder for multi-file exports. Prefers the native Electron
