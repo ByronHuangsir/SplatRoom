@@ -463,4 +463,62 @@ if (!patch7Enabled) {
     }
 }
 
+// Patch 8（一次性告警根除，2026-10-09）：让 unified 默认材质在 WebGPU 双附件 MRT 下合法。
+//
+// 症状：导入后第一帧控制台出现一次性告警（3 条，之后不再出现）
+//   "Color target has no corresponding fragment stage output ... targets[1]"
+//   → Invalid RenderPipeline → Invalid CommandBuffer（_p-PassEncoder RT:cameraColor）。
+// 根因：引擎按 layer 惰性建 hybrid 材质（GSplatDirector.update→createManager 已在 pass 编码中），
+//   第一帧用引擎默认片元 frag/gsplat.js 的 forward 分支（只写 output.color）画到双附件 splatTarget；
+//   而 SplatRoom 的双输出片元要下一帧才装得上（详见 docs/verify-套件排查结论-2026-10-08.md §3）。
+// 修法（两步缺一不可，因为 FragmentOutput 结构是 webgpu-shader-processor-wgsl.js 扫描
+//   output.colorN= 赋值生成的，而 pcOutType_i 别名又来自 fragmentOutputTypes）：
+//   ① forward 分支补写 output.color1；② 给 hybrid _material 补 fragmentOutputTypes 两路。
+// 风险面：frag/gsplat.js 是共享片元，但 WGSL forward 分支只在 WebGPU 的 GPU 排序（hybrid）通路
+//   编译；WebGL2 走 CPU 排序（quad renderer）+ GLSL，不受本补丁影响（本补丁只改 WGSL + hybrid 材质，
+//   且 quad renderer 的 GLSL 材质不写 output.color1、也不改 fragmentOutputTypes）。
+const fragGsplatPath = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'frag', 'gsplat.js');
+const srMarker8 = 'SplatRoom patch 8';
+const countOcc = (s, n) => s.split(n).length - 1;
+
+// 8a: WGSL gsplat forward 分支补写 output.color1
+if (fs.existsSync(fragGsplatPath)) {
+    let fg = fs.readFileSync(fragGsplatPath, 'utf8');
+    if (fg.includes(srMarker8)) {
+        console.log('[OK] Patch 8 already applied: gsplat forward writes output.color1');
+    } else {
+        const anchor = '\t\toutput.color = vec4f(fragColor.xyz * fragColor.a, fragColor.a);';
+        if (countOcc(fg, anchor) !== 1) {
+            console.log('[FAIL] Patch 8a: gsplat forward output.color anchor not unique (' + countOcc(fg, anchor) + ')');
+            process.exitCode = 1;
+        } else {
+            fg = fg.replace(anchor, anchor + '\n\t\t// ' + srMarker8 + ': 双附件 MRT 需要第二个输出（见 apply-patches.js 顶部说明）\n\t\toutput.color1 = vec4f(0.0);');
+            fs.writeFileSync(fragGsplatPath, fg);
+            console.log('[APPLIED] Patch 8a: gsplat forward branch writes output.color1');
+        }
+    }
+} else {
+    console.log('[SKIP] Patch 8a: ' + fragGsplatPath + ' not found');
+}
+
+// 8b: hybrid _material 补 fragmentOutputTypes（只认唯一 uniqueName，别误伤 _pickMaterial）
+if (fs.existsSync(hybridPath)) {
+    let hy = fs.readFileSync(hybridPath, 'utf8');
+    if (hy.includes('fragmentOutputTypes: [\'vec4\', \'vec4\']')) {
+        console.log('[OK] Patch 8b already applied: hybrid material declares 2 fragment outputs');
+    } else {
+        const anchor = '\t\t\tuniqueName: "UnifiedSplatHybridMaterial",\n\t\t\tvertexWGSL: \'#include "gsplatHybridVS"\',\n\t\t\tfragmentWGSL: \'#include "gsplatPS"\',';
+        if (countOcc(hy, anchor) !== 1) {
+            console.log('[FAIL] Patch 8b: hybrid material anchor not unique (' + countOcc(hy, anchor) + ')');
+            process.exitCode = 1;
+        } else {
+            hy = hy.replace(anchor, anchor + '\n\t\t\tfragmentOutputTypes: [\'vec4\', \'vec4\'],');
+            fs.writeFileSync(hybridPath, hy);
+            console.log('[APPLIED] Patch 8b: hybrid _material declares fragmentOutputTypes vec4 x 2');
+        }
+    }
+} else {
+    console.log('[SKIP] Patch 8b: ' + hybridPath + ' not found');
+}
+
 console.log('[SplatRoom] Patches complete.');
