@@ -686,13 +686,14 @@ void main(void) {
         #endif
 
         if (texCoord_flags.w == 0.0 && ringSize > 0.0) {
-            // 环模式 = **只画每个高斯球的边界**（与 unified 通路同一口径，见 unified-shaders.ts 的说明）。
-            // 带宽下限用 fwidth(A) 换算成"约 1.2px"，避免细小高斯的环退化成亚像素而闪烁。
+            // 环模式 = 高斯填充 + 边界环带（supersplat 的 rings 口径）。
+            // 内部保持填充不变；环带（A ∈ [1-band, 1]）用固定 0.6 覆盖填充（半透明，
+            // 不是 0.75 那种实线）。带宽下限仍用 fwidth(A) 换算成约 1.2px，避免细小
+            // 高斯的环退化成亚像素而闪烁。
             float ringBand = max(ringSize, fwidth(A) * 1.2);
-            if (A < 1.0 - ringBand) {
-                discard;
+            if (A >= 1.0 - ringBand) {
+                alpha = 0.6;
             }
-            alpha = 0.75;
         }
 
         bool selected = texCoord_flags.z != 0.0 && texCoord_flags.w == 0.0;

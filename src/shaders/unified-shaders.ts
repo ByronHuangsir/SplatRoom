@@ -372,6 +372,11 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     #endif
     let clip = min(half(1.0), sqrt(max(half(0.0), log(alpha / alphaClipValue))) * half(0.5));
     var cornerClipped = cornerUV * f32(clip);
+    // 环模式：不按 alphaClip 收缩四边形，用完整足迹。否则半透明高斯（clip<1）的
+    // 环带外沿会被剪到四边形之外，环画不全（supersplat 的环始终覆盖完整足迹）。
+    if (uniform.srRingSize > 0.0) {
+        cornerClipped = cornerUV;
+    }
     // ===== 中心点模式（「显示/隐藏 Splat」开关 + Splat 模式 = 中心）=====
     // 由来（2026-10-02 实测）：unified 通路没有 per-instance 实例（entity.gsplat.instance 为 null，
     // onPreRender 里直接 "skipped: instance=false"），于是主线那条独立的中心点覆盖层
@@ -943,7 +948,9 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
             #endif
         }
     #else
-        if (!srCentres && alpha < half(uniform.alphaClipForward)) {
+        // 环模式也要让路（不按 alphaClip 丢弃）：环带落在 A→1 处，那里高斯本身的 alpha≈0，
+        // 走 alphaClip 丢弃会把环带外沿整段剪掉 —— "环太细/不清楚"的根因之一。
+        if (!srCentres && uniform.srRingSize <= 0.0 && alpha < half(uniform.alphaClipForward)) {
             discard;
         }
         // ===== 拾取模式：把行号写成颜色（id = r | g<<8 | b<<16 | a<<24，与 picker.readIds 一致）=====
@@ -1070,16 +1077,14 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
             c = mix(c, vec3f(1.0, 0.25, 0.25), 0.6);
             a = a * 0.4;
         }
-        // ===== 环模式：**只画每个高斯球的边界** =====
-        // 用户口径（2026-10-02）：「环模式是需要显示高斯球的边界」。所以内部**整块丢弃**、
-        // 只留贴边的一圈；不是"内部压暗 + 外圈提亮"（那样在密集点云里仍然是一团雾，看不到边界）。
-        // 边界定义：归一化平方半径 A ∈ [1-带宽, 1] 的那一圈 —— A=1 就是该高斯的绘制外沿。
-        // 环给固定不透明度：高斯在 A→1 处本身 alpha→0，不覆盖的话细小高斯的环根本看不见。
+        // ===== 环模式：高斯填充 + 边界环带（supersplat 的 rings 口径）=====
+        // 内部（A < 1-带宽）保持高斯填充不变；环带（A ∈ [1-带宽, 1]）用固定 0.6 覆盖填充。
+        // 关键：line 946 的 alphaClip 丢弃已为环模式让路（见那里），否则 A→1 处高斯自身
+        // alpha≈0 会把环带外沿整段剪掉 —— 那是"环太细/不清楚"的根因。
         if (uniform.srRingSize > 0.0) {
-            if (A < half(1.0) - half(srRingUV)) {
-                discard;
+            if (A >= half(1.0) - half(srRingUV)) {
+                a = 0.6;
             }
-            a = 0.9;
         }
         output.color = vec4f(c * a, a);
         // ===== RT1：选区覆盖（描边 / 衬底后处理的输入）=====
