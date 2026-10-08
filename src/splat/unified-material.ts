@@ -359,6 +359,93 @@ function collectUnifiedMaterials(scene: any): any[] {
 }
 
 /**
+ * 把 unified 材质整块换成我们的着色器（顶点 = 我们的 hybrid 顶点 + 片元 = 我们的**双输出**片元）。
+ *
+ * 从 `ensureUnifiedMaterial` 抽出，纯粹是让"换着色器"这一步可以单独复用与单独测试。
+ * 幂等：`material.uniqueName` 与内容散列一致时不动（引擎按 uniqueName 缓存着色器）。
+ *
+ * ⚠️ 已知边界（一次性告警，非致命）：引擎按 layer **惰性**建这个材质，第一次绘制那一刻
+ * （`GSplatDirector.update` 里 `createManager`）才创建并 `fire("material:created", ...)`，
+ * 而这一刻已经**在 render pass 编码过程中**。所以：
+ *   · 每帧渲染前的钩子（scene.ts 的 `ensureUnifiedMaterialHook`）在第一帧装不上它（材质还没建）；
+ *   · 第一帧就用引擎默认的单输出片元（`frag/gsplat.js` 的 forward 分支只写 `output.color`）
+ *     画到双附件 MRT（splatTarget）上 ⇒ 一次性校验告警
+ *     "Color target has no corresponding fragment stage output ... targets[1]"（3 条，之后不再出现）。
+ *   · 试图在 `material:created` 监听器里立刻换（本函数早期版）会**更糟**：那一刻已在 pass 编码中，
+ *     `material.update()` 触发编译/建管线会提前结束命令编码器 ⇒ "RenderPassEncoder ... already finished"
+ *     （实测 3 → 9 条错误）。已回退。
+ * 根治需改引擎 `frag/gsplat.js`（forward 写 `output.color1`）+ `gsplat-hybrid-renderer.js`
+ * （`_material` 补 `fragmentOutputTypes: ['vec4','vec4']`），详见
+ * docs/verify-套件排查结论-2026-10-08.md §3。
+ *
+ * @returns 是否真的设置了 shaderDesc（顶点源缺失时为 false）
+ */
+export function installUnifiedShaderOnMaterial(scene: any, material: any): boolean {
+    const vs = material.shader?.definition?.vshader ?? null;
+    // 顶点源**不能**依赖已编译 shader（`material.shader` 在编译前是空的 —— 实测
+    // `hasVertexSource: false` 永远成立，安装因此一直被自己的守卫挡住）。
+    // 改用引擎全局 chunk 注册表里的**原始** `gsplatHybridVS`（它含 `#include`，
+    // 材质编译时会自己展开；`shaderDesc.vertexCode` 接受这种源）。
+    const rawVs = vs ?? (() => {
+        try {
+            const reg = ShaderChunks.get(scene?.graphicsDevice, SHADERLANGUAGE_WGSL);
+            return reg?.get?.('gsplatHybridVS') ?? null;
+        } catch {
+            return null;
+        }
+    })();
+    // 顶点源：**始终用我们那一份**拷贝（引擎的逐字拷贝 + 我们在 prepareOutputFromGamma
+    // 之前插入的调色步骤）。为什么不再用引擎的原始 chunk：顶点侧那几步（clrScale/clrOffset →
+    // 曲线 → 饱和度）必须在 gamma 解码之前做，引擎那一份没有这些代码。
+    // 探针的 `vsCover` 烘焙也走同一份（常量默认 0 = 不烘焙）。
+    const bakedVs = bakeUnifiedVertexShader();
+    const vertexSource = bakedVs ?? rawVs;
+    // ⚠️ 缓存键必须含**内容散列**：只用长度会让"等长的改动"（例如烘焙值 0 → 1）
+    // 复用同一个 uniqueName，引擎于是命中旧着色器、根本不重编译（实测踩过）。
+    // M2-3：bake 记忆化之后三份源码**引用稳定**，引用没变就复用上次的 wantName，
+    // 省掉每帧 3 次对整份着色器源码的 hashSource。
+    const bakedFrag = bakeUnifiedFragmentShader();
+    const bakedModifyVS = bakeUnifiedModifyVS();
+    if (wantNameMemo.frag !== bakedFrag || wantNameMemo.vs !== vertexSource || wantNameMemo.modify !== bakedModifyVS) {
+        wantNameMemo.frag = bakedFrag;
+        wantNameMemo.vs = vertexSource ?? '';
+        wantNameMemo.modify = bakedModifyVS;
+        wantNameMemo.out = `${UNIFIED_MATERIAL_NAME}-${hashSource(bakedFrag)}-${hashSource(bakedModifyVS)}-${hashSource(vertexSource ?? '')}`;
+    }
+    const wantName = wantNameMemo.out;
+    // 排查用状态（挂在全局，探针读）：看清到底卡在哪一步
+    // M2-3：对象每帧复用（字段与以前逐项一致），不再每帧新分配。
+    installState.hasVertexSource = !!vertexSource;
+    installState.vertexLen = vertexSource ? vertexSource.length : 0;
+    installState.sourceKind = bakedVs ? 'our-baked' : (vs ? 'compiled' : (rawVs ? 'raw-chunk' : 'none'));
+    installState.currentName = material.uniqueName ?? null;
+    installState.wantName = wantName;
+    installState.alreadyDone = material.uniqueName === wantName;
+    (globalThis as any).__SPLATROOM_UNIFIED_INSTALL_STATE__ = installState;
+    if (vertexSource && material.uniqueName !== wantName) {
+        material.shaderDesc = {
+            uniqueName: wantName,
+            attributes: { vertex_position: 'POSITION' },
+            vertexCode: vertexSource,
+            fragmentCode: bakedFrag,
+            shaderLanguage: SHADERLANGUAGE_WGSL,
+            fragmentOutputTypes: ['vec4', 'vec4']
+        };
+        material.update();
+        material.__splatRoomUnified = UNIFIED_MATERIAL_NAME;
+        (globalThis as any).__SPLATROOM_UNIFIED_MATERIAL_INSTALLED__ = {
+            uniqueName: wantName,
+            vsLen: vertexSource.length,
+            fsLen: bakedFrag.length,
+            outTypes: 2,
+            sourceKind: bakedVs ? 'our-baked' : (vs ? 'compiled' : 'raw-chunk')
+        };
+        return true;
+    }
+    return false;
+}
+
+/**
  * 确保 unified 材质用的是我们的着色器，并把参数写进去。
  *
  * 幂等：材质已经被换过就只写参数（每帧调用，代价是几次属性赋值）。
@@ -445,68 +532,7 @@ export function ensureUnifiedMaterial(scene: any, params: UnifiedMaterialParams 
             }
         }
 
-        const vs = material.shader?.definition?.vshader ?? null;
-        // 顶点源**不能**依赖已编译 shader（`material.shader` 在编译前是空的 —— 实测
-        // `hasVertexSource: false` 永远成立，安装因此一直被自己的守卫挡住）。
-        // 改用引擎全局 chunk 注册表里的**原始** `gsplatHybridVS`（它含 `#include`，
-        // 材质编译时会自己展开；`shaderDesc.vertexCode` 接受这种源）。
-        const rawVs = vs ?? (() => {
-            try {
-                const reg = ShaderChunks.get(scene?.graphicsDevice, SHADERLANGUAGE_WGSL);
-                return reg?.get?.('gsplatHybridVS') ?? null;
-            } catch {
-                return null;
-            }
-        })();
-        // 顶点源：**始终用我们那一份**拷贝（引擎的逐字拷贝 + 我们在 prepareOutputFromGamma
-        // 之前插入的调色步骤）。为什么不再用引擎的原始 chunk：顶点侧那几步（clrScale/clrOffset →
-        // 曲线 → 饱和度）必须在 gamma 解码之前做，引擎那一份没有这些代码。
-        // 探针的 `vsCover` 烘焙也走同一份（常量默认 0 = 不烘焙）。
-        const bakeGlobal = (globalThis as any).__SPLATROOM_UNIFIED_BAKE__ ?? null;
-        const vsCover = bakeGlobal && typeof bakeGlobal.vsCover === 'number' ? bakeGlobal.vsCover : 0;
-        void vsCover;
-        const bakedVs = bakeUnifiedVertexShader();
-        const vertexSource = bakedVs ?? rawVs;
-        // ⚠️ 缓存键必须含**内容散列**：只用长度会让"等长的改动"（例如烘焙值 0 → 1）
-        // 复用同一个 uniqueName，引擎于是命中旧着色器、根本不重编译（实测踩过）。
-        // M2-3：bake 记忆化之后三份源码**引用稳定**，引用没变就复用上次的 wantName，
-        // 省掉每帧 3 次对整份着色器源码的 hashSource。
-        const bakedFrag = bakeUnifiedFragmentShader();
-        if (wantNameMemo.frag !== bakedFrag || wantNameMemo.vs !== vertexSource || wantNameMemo.modify !== bakedModifyVS) {
-            wantNameMemo.frag = bakedFrag;
-            wantNameMemo.vs = vertexSource ?? '';
-            wantNameMemo.modify = bakedModifyVS;
-            wantNameMemo.out = `${UNIFIED_MATERIAL_NAME}-${hashSource(bakedFrag)}-${hashSource(bakedModifyVS)}-${hashSource(vertexSource ?? '')}`;
-        }
-        const wantName = wantNameMemo.out;
-        // 排查用状态（挂在全局，探针读）：看清到底卡在哪一步
-        // M2-3：对象每帧复用（字段与以前逐项一致），不再每帧新分配。
-        installState.hasVertexSource = !!vertexSource;
-        installState.vertexLen = vertexSource ? vertexSource.length : 0;
-        installState.sourceKind = bakedVs ? 'our-baked' : (vs ? 'compiled' : (rawVs ? 'raw-chunk' : 'none'));
-        installState.currentName = material.uniqueName ?? null;
-        installState.wantName = wantName;
-        installState.alreadyDone = material.uniqueName === wantName;
-        (globalThis as any).__SPLATROOM_UNIFIED_INSTALL_STATE__ = installState;
-        if (vertexSource && material.uniqueName !== wantName) {
-            material.shaderDesc = {
-                uniqueName: wantName,
-                attributes: { vertex_position: 'POSITION' },
-                vertexCode: vertexSource,
-                fragmentCode: bakedFrag,
-                shaderLanguage: SHADERLANGUAGE_WGSL,
-                fragmentOutputTypes: ['vec4', 'vec4']
-            };
-            material.update();
-            material.__splatRoomUnified = UNIFIED_MATERIAL_NAME;
-            (globalThis as any).__SPLATROOM_UNIFIED_MATERIAL_INSTALLED__ = {
-                uniqueName: wantName,
-                vsLen: vertexSource.length,
-                fsLen: bakedFrag.length,
-                outTypes: 2,
-                sourceKind: bakedVs ? 'our-baked' : (vs ? 'compiled' : 'raw-chunk')
-            };
-        }
+        installUnifiedShaderOnMaterial(scene, material);
 
         // M2-3：这一块以前每帧 ~35 次 setParameter（含多个字面量数组），稳态全是白写。
         // 走 per-material 参数缓存：值没变就不写；哨兵校验防引擎原地重置 parameters。
