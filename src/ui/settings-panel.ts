@@ -520,15 +520,17 @@ class SettingsPanel extends Container {
             options: [
                 { v: 'webgl2', t: 'WebGL2' },
                 { v: 'webgpu', t: 'WebGPU' }
-            ]
-        });
-        gpuSelection.on('change', (value: string) => {
-            setGpuBackendPref(value === 'webgpu' ? 'webgpu' : 'webgl2');
-            events.invoke('showPopup', {
-                type: 'info',
-                header: i18n.t('popup.gpu-backend-restart.header'),
-                message: i18n.t('popup.gpu-backend-restart.message')
-            });
+            ],
+            // 用 onSelect 而非 change：PCUI SelectInput 的 change 只在值真正变化时才触发，
+            // 点"当前已选中的后端"会早退（不持久化、不弹重启提示）。onSelect 每次点选项都触发。
+            onSelect: (value: string) => {
+                setGpuBackendPref(value === 'webgpu' ? 'webgpu' : 'webgl2');
+                events.invoke('showPopup', {
+                    type: 'info',
+                    header: i18n.t('popup.gpu-backend-restart.header'),
+                    message: i18n.t('popup.gpu-backend-restart.message')
+                });
+            }
         });
 
         gpuRow.append(gpuLabel);
