@@ -113,7 +113,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
                 return { meanLum: sum / n, blownPct: (blown / n) * 100, blackPct: (black / n) * 100 };
             };
             window.__params = () => {
-                const material = splat.entity.gsplat.instance.material;
+                // WebGPU unified 通路没有 per-instance 实例（entity.gsplat.instance === null），
+                // 调色参数写在同一块 unified 材质上（ensureUnifiedMaterial 每帧把它挂到
+                // `__SPLATROOM_UNIFIED_MATERIAL__`）。WebGL2 则照旧从 instance.material 读。
+                const material = splat.entity.gsplat.instance?.material ?? globalThis.__SPLATROOM_UNIFIED_MATERIAL__;
+                if (!material) {
+                    return { scale: null, offset: null, finite: false };
+                }
                 const pick = (name) => {
                     const p = material.getParameter(name);
                     const v = p && typeof p === 'object' && 'data' in p ? p.data : p;

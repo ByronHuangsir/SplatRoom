@@ -58,18 +58,51 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     await sleep(2500);
 
+    // 导入后应用会自动 focus 相机（模型占满画面），不拉远就没有可见背景，
+    // "透明背景"那条判据（minAlpha=0）永远不成立。这里拉远 1.5× 让背景露出来。
+    await page.evaluate(() => {
+        const c = window.scene.camera;
+        if (typeof c.setDistance === 'function') {
+            c.setDistance(c.distance * 1.5, 0);
+        }
+    });
+    await sleep(800);
+
     const checks = [];
     const check = (name, pass, detail) => checks.push({ name, pass, detail });
 
     // 让旋转快一点：360°/s ⇒ 1 秒一圈 ⇒ 12 帧（否则默认 15°/s 要转 24 秒）
+    // 落盘用一个**内存目录句柄**捕获：headless Chromium 的 CDP 下载重定向在密集下载时
+    // 会丢帧（实测 12 帧只落地 10 帧，且总是丢最后两帧），而应用在 Electron 里走的是原生
+    // 目录写入（splatroomFS.writeFile）。用目录句柄走 render.turntableVideo 的 baseDir 分支，
+    // 既可靠、又能验到同一段 PNG 编码逻辑。
     const started = await page.evaluate(async (opts) => {
         const events = window.scene.events;
         events.fire('camera.setAutoRotateSpeed', opts.speed);
         const t0 = performance.now();
+        const captured = {};
+        const mockDir = {
+            getFileHandle: async (name) => ({
+                createWritable: async () => {
+                    const chunks = [];
+                    return {
+                        write: async (b) => { chunks.push(new Uint8Array(b)); },
+                        close: async () => {
+                            const total = chunks.reduce((n, c) => n + c.length, 0);
+                            const all = new Uint8Array(total);
+                            let o = 0;
+                            for (const c of chunks) { all.set(c, o); o += c.length; }
+                            let bin = '';
+                            for (let i = 0; i < all.length; i++) bin += String.fromCharCode(all[i]);
+                            captured[name] = btoa(bin);
+                        }
+                    };
+                }
+            })
+        };
         let result = null;
         let error = null;
         try {
-            // 不传 fileStream / baseDir ⇒ 走 downloadFile 兜底（与浏览器里没有目录句柄时一致）
             result = await events.invoke('render.turntableVideo', {
                 frameRate: opts.frameRate,
                 width: opts.width,
@@ -78,21 +111,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
                 format: 'png',
                 codec: 'h264',
                 mode: 'orbit'
-            }, undefined, undefined);
+            }, undefined, mockDir);
         } catch (e) {
             error = String(e).slice(0, 300);
         }
-        return { result, error, ms: Math.round(performance.now() - t0) };
+        return { result, error, ms: Math.round(performance.now() - t0), captured };
     }, { speed: SPEED, frameRate: FRAME_RATE, width: WIDTH, height: HEIGHT });
 
-    // 等文件落盘
-    let files = [];
-    for (let i = 0; i < 60; i++) {
-        await sleep(500);
-        files = fs.readdirSync(downloadDir).filter(f => f.toLowerCase().endsWith('.png'));
-        if (files.length >= EXPECTED_FRAMES) break;
-    }
-    files.sort();
+    const files = Object.keys(started.captured).sort();
+    const fileBytes = (name) => Buffer.from(started.captured[name], 'base64');
 
     check('the export reports success and writes one PNG per turntable frame',
         started.error === null && files.length === EXPECTED_FRAMES,
@@ -101,8 +128,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         `首个文件 ${files[0] ?? '(无)'}`);
 
     // 解析 PNG：签名 + IHDR（宽高与 colorType）
-    const readPng = (file) => {
-        const bytes = fs.readFileSync(path.join(downloadDir, file));
+    const readPng = (bytes) => {
         const sigOk = bytes.length > 33 && bytes[0] === 0x89 && bytes.toString('ascii', 1, 4) === 'PNG';
         const width = bytes.readUInt32BE(16);
         const height = bytes.readUInt32BE(20);
@@ -111,8 +137,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         return { bytes, sigOk, width, height, bitDepth, colorType };
     };
 
-    const first = readPng(files[0]);
-    const mid = readPng(files[Math.floor(files.length / 2)]);
+    const first = readPng(fileBytes(files[0]));
+    const mid = readPng(fileBytes(files[Math.floor(files.length / 2)]));
 
     check('every frame is an RGBA PNG at the requested size (IHDR colorType = 6, bit depth 8)',
         first.sigOk && first.colorType === 6 && first.bitDepth === 8 &&
