@@ -386,10 +386,13 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     }
     // 环模式：环宽 = max(设定带宽, 1.6px ÷ 该高斯的屏幕半径)，转成归一化半径交给片元。
     // srRingSize<=0（非环模式）时给 0，片元那边整段不生效。
+    // ⚠️ 片元里判据是 A = dot(gaussianUV, gaussianUV)（归一化**半径的平方**），不是半径。
+    //    半径带宽 P 像素 ⇒ A 空间带宽 2P/R（A=r² 在 r=1 处 dA=2dr），所以这里要 ×2：
+    //    之前写 1.6/R，实际只产生 0.8px 的环（亚像素），环看起来断断续续。
     let srRingAxisPx: f32 = max(max(length(v1), length(v2)), 1e-3);
     output.srRingUV = select(
         0.0,
-        clamp(max(uniform.srRingSize, 1.6 / srRingAxisPx), 0.02, 0.9),
+        clamp(max(uniform.srRingSize, 3.2 / srRingAxisPx), 0.02, 0.9),
         uniform.srRingSize > 0.0
     );
     // 特效改的是投影位置（见上面 srEffProj 的说明），四边形的缩放按它的 w 来
