@@ -926,11 +926,56 @@ class Scene {
     }
     private _unifiedMaterialInstalledLogged = false;
     private _unifiedWorkBufferLogged = false;
+    /** 上一次见到的"每 splat 变换"指纹（见 ensureUnifiedTransformRefresh） */
+    private _unifiedTransformKey = '';
+
+    /**
+     * unified 通路：**每 splat 变换改了就必须强制重传 work buffer**。
+     *
+     * 为什么：unified 的 work buffer 存的是 **世界空间 center**（copy-to-workbuffer 那一步算出来的），
+     * 而变换调色板（`transformPalette` 矩阵 + `transformTexture` 索引）是**运行时按帧改的纹理**。
+     * 引擎只在 world「首次排序」或显式 `invalidate({workBuffer:true})` 时才重传，
+     * 于是拖变换 gizmo 改完纹理、work buffer 却还是旧快照 ⇒ 画面纹丝不动
+     * （这是 WebGPU 上"变换无效果"的**第二个**原因；第一个是索引纹理没绑上，
+     * 见 docs/verify-套件排查结论-2026-10-08.md §1 第十一轮）。
+     *
+     * 指纹取 `transformPalette.version`（alloc/free/setTransform 各 +1）+
+     * `transformTexture.uploadVersion`（`unlock()`/`upload()` 才会变，不会每帧抖），
+     * 两者任一变化就 `force = true` 重传一次（force 绕过"每个 world 每版本只强制一次"，
+     * 因为同一个 world 版本内变换可以连续改很多次 —— 拖拽就是每帧一改）。
+     */
+    private ensureUnifiedTransformRefresh(): boolean {
+        if (!this._unifiedMaterialEnabled) {
+            return false;
+        }
+        const splats = this.getElementsByType(ElementType.splat) as any[];
+        if (!splats.length) {
+            return false;
+        }
+        let key = '';
+        for (const s of splats) {
+            key += `${s.transformPalette?.version ?? 0}:${s.transformTexture?.uploadVersion ?? 0}|`;
+        }
+        if (key === this._unifiedTransformKey) {
+            return false;
+        }
+        this._unifiedTransformKey = key;
+        // 还要让**投影器不再复用上一帧的结果**：Patch 7 的复用 key（相机位姿/视口/world 版本/
+        // 投影参数）里没有"每 splat 变换"这一项，而变换改的是**纹理** ⇒ world 版本、相机、
+        // 视口全都不变 ⇒ `projector.dispatch()` 被跳过 ⇒ work buffer 明明已按新变换重传，
+        // 投影仍是旧的 ⇒ 画面纹丝不动。这是"WebGPU 上拖 gizmo 无反应"的**最后一层**原因
+        // （前两层：索引纹理不是引擎的流、work buffer 不重建）。
+        // 这个全局被 Patch 7 的 srSortKey 读走，只在变换指纹真的变化时 +1。
+        const g = globalThis as any;
+        g.__SPLATROOM_TRANSFORM_VERSION__ = (Number(g.__SPLATROOM_TRANSFORM_VERSION__) || 0) + 1;
+        return ensureUnifiedWorkBuffer(this, true);
+    }
 
     private onPreRender() {
         try {
             this.onPreRenderInner();
             this.ensureUnifiedMaterialHook();
+            this.ensureUnifiedTransformRefresh();
         } catch (e) {
             // 渲染循环全局防崩溃：onPreRender 内的任何异常都不允许向上抛给
             // PlayCanvas 渲染循环（否则整个 app.render() 中断，画面冻结黑屏）。

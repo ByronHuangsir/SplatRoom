@@ -715,7 +715,11 @@ void main(void) {
 `;
 
 const gsplatCenter = /* glsl*/`
-uniform highp usampler2D splatTransform;        // per-splat index into transform palette
+// ⚠️ splatTransform 的声明**不能写在这里** —— 它现在是引擎的流（storage = GSPLAT_STREAM_RESOURCE），
+// 声明由 format.getInputDeclarations() 生成并注入 gsplatDeclarationsVS 这个 chunk
+// （本 chunk 经 gsplatCommonVS 包含它），自己再声明一次会重复定义、编译失败。
+// 引擎生成的正是 "uniform highp usampler2D splatTransform;"，与本处原先那行逐字相同。
+// 见 docs/verify-套件排查结论-2026-10-08.md §1 第十一轮。
 uniform sampler2D transformPalette;             // palette of transform matrices
 
 mat4 applyPaletteTransform(mat4 model) {

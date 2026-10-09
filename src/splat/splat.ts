@@ -267,6 +267,9 @@ class Splat extends Element {
     // all writes go through state.setBits/clearBits/toggleBits, then flush().
     state: SplatState;
     transformTexture: Texture;
+    // `transformTexture` 是不是我们自己 `createTexture` 出来的：引擎流纹理（正常路径）由
+    // 引擎随 resource 一起销毁，本类不能再 destroy 一次（见 replaceData 的收尾）。
+    private _ownsTransformTexture = true;
     /** 曲线调色 LUT（33×1 R32F；见 src/core/color-curves.ts） */
     curveTexture: Texture;
     /** 当前曲线采样表（33 点 × 4 通道；`null` = 全恒等，画面零改动） */
@@ -565,6 +568,36 @@ class Splat extends Element {
         const splatData = splatResource.gsplatData as GSplatData;
         const { device } = splatResource;
 
+        // ⚠️ 2026-10-09（第十二轮）：`splatTransform` **必须在这里**（任何 instance / material
+        // 被创建之前）登记成引擎的流。
+        //
+        // 引擎把它当一等公民：`GSplatResourceBase.configureMaterial()` 里
+        //     chunks.set('gsplatDeclarationsVS', format.getInputDeclarations());
+        //     for (const [name, texture] of this.streams.textures) material.setParameter(name, texture);
+        // —— `splatColor` / `transformA` / `transformB` 就是这样被声明并绑定的
+        // （WebGL2 的 per-instance 着色器自己并不声明它们）。
+        //
+        // 而 `configureMaterial()` 是**快照式**的：per-instance 路径在 instance 创建时只调一次
+        // `getInputDeclarations()`，之后再往 format 里加流**不会**重新注入声明。所以登记必须早于
+        // 那一次调用 —— 晚于它就会得到 `'splatTransform' : undeclared identifier`
+        // （实测：WebGL2 顶点着色器编译失败，画面掉到 13% lit）。
+        // unified 那条路的 work-buffer 材质是首次绘制时才建的，所以对时机不敏感。
+        //
+        // 症状回顾：手搓的裸 `Texture` 只靠 `material.setParameter` 撞名字，unified 的
+        // copy-to-workbuffer 材质根本不认它 ⇒ 拖变换 gizmo 在 WebGPU 上画面无反应。
+        // 完整排查见 docs/verify-套件排查结论-2026-10-08.md §1 第五~十二轮。
+        //
+        // `storage` 省略即 `GSPLAT_STREAM_RESOURCE`（每份 asset 一张纹理，与 `splatColor` 同类；
+        // `GSPLAT_STREAM_INSTANCE` 是每 placement 一张，不适用于这里）。
+        const gsplatFormat: any = (splatResource as any).format;
+        gsplatFormat?.addExtraStreams?.([{ name: 'splatTransform', format: PIXELFORMAT_R16U }]);
+        // 新增的流是**惰性建纹理**的（`GSplatStreams.syncWithFormat`），先跟格式对齐一次。
+        try {
+            (splatResource as any).syncWithFormat?.();
+        } catch {
+            /* 对齐失败就退回手搓纹理（下面 createTexture 兜底） */
+        }
+
         this.asset = asset;
         this.splatData = splatData;
         this.numSplats = splatData.numSplats;
@@ -662,7 +695,34 @@ class Splat extends Element {
         // consumers (serialize, status-bar, etc) keep working unchanged.
         this.stateTexture = createTexture('splatState', PIXELFORMAT_R8);
         this.state = new SplatState(splatData.getProp('state') as Uint8Array, this.stateTexture);
-        this.transformTexture = createTexture('splatTransform', PIXELFORMAT_R16U);
+
+        // `splatTransform` 已在 bindAsset 开头登记成引擎的流（原因见那里的注释）；这里只是
+        // 把那**张流纹理**取来当我们唯一的真相源，不再自己 new 一张。
+        // 引擎给它的尺寸与 `resource.textureDimensions` **同源**
+        // （`GSplatStreams.init` 用 `TextureUtils.calcTextureSize(numElements)`，
+        // 正是上面 width/height 的来处）⇒ `splat.uv` 一定落在范围内。
+        const streamTransform: Texture | undefined = (splatResource as any).streams?.getTexture?.('splatTransform');
+        if (streamTransform) {
+            this.transformTexture = streamTransform;
+            this._ownsTransformTexture = false;
+        } else {
+            // 兜底：拿不到流纹理（老引擎 / 对齐失败）时按原样手搓一张，功能不退化。
+            this.transformTexture = createTexture('splatTransform', PIXELFORMAT_R16U);
+            this._ownsTransformTexture = true;
+        }
+
+        // 变换调色板矩阵（`transformPalette`）也要挂到 **resource 级参数**上：
+        // 引擎 `GSplatResourceBase.configureMaterial()` 会把 `resource.parameters` 逐个
+        // `material.setParameter()`，这是**唯一**能让 copy-to-workbuffer 那份材质拿到它的通道
+        // （unified 通路的 work buffer 由引擎的 QuadRender 画，SplatRoom 拿不到那个材质）。
+        // 调色板扩容会换一张新纹理，所以让 TransformPalette 在 realloc 时回调刷新。
+        const resourceParameters = (splatResource as any).parameters as Map<string, unknown> | undefined;
+        if (resourceParameters?.set) {
+            resourceParameters.set('transformPalette', this.transformPalette.texture);
+            this.transformPalette.onTextureRealloc = (tex: Texture) => {
+                resourceParameters.set('transformPalette', tex);
+            };
+        }
 
         // 曲线调色 LUT（33×4，R32F）：行 0 = RGB 主曲线，行 1/2/3 = R/G/B。
         // 默认是恒等曲线 + `uCurveEnabled = 0`，所以不设曲线时着色器整段跳过、
@@ -800,6 +860,7 @@ class Splat extends Element {
         const oldAsset = this.asset;
         const oldStateTexture = this.stateTexture;
         const oldTransformTexture = this.transformTexture;
+        const oldOwnsTransformTexture = this._ownsTransformTexture;
 
         // carry the current transform onto the new entity
         const position = oldEntity.getLocalPosition().clone();
@@ -863,7 +924,11 @@ class Splat extends Element {
         }
         oldEntity.destroy();
         oldStateTexture.destroy();
-        oldTransformTexture.destroy();
+        // `transformTexture` 正常是**引擎的流纹理**（随旧 resource 一起销毁，见 bindAsset），
+        // 只有兜底手搓那张才归我们销毁 —— 否则会二次 destroy 同一张纹理。
+        if (oldOwnsTransformTexture) {
+            oldTransformTexture.destroy();
+        }
         if (!keepPrevious) {
             oldAsset.registry?.remove(oldAsset);
             oldAsset.unload();

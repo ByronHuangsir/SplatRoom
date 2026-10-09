@@ -361,8 +361,17 @@ if (!patch7Enabled) {
             '\t\tconst srPos = cameraNode.getPosition();',
             '\t\tconst srFwd = cameraNode.forward;',
             '\t\tconst srCam = cameraNode.camera;',
+            '\t\t// ⚠️ per-splat 变换（变换面板的 gizmo）也必须进 key：它改的是**纹理**',
+            '\t\t// （transformPalette 矩阵 + splatTransform 索引），worldState.version、相机、',
+            '\t\t// 视口全都不变 ⇒ 不加这一项就会复用旧投影，work buffer 明明已经按新变换重传，',
+            '\t\t// 画面却纹丝不动（这正是"WebGPU 上拖 gizmo 无反应"的最后一层原因，',
+            '\t\t// 见 docs/verify-套件排查结论-2026-10-08.md §1 第十二轮）。',
+            '\t\t// SplatRoom 侧在变换指纹变化时把这个全局 +1（scene.ts 的',
+            '\t\t// ensureUnifiedTransformRefresh），所以它**只在真的改了变换时**才失效复用。',
+            '\t\tconst srXform = (globalThis.__SPLATROOM_TRANSFORM_VERSION__ ?? 0);',
             '\t\tconst srSortKey = viewportWidth + "x" + viewportHeight + "|" + params.alphaClipForward + "|" +',
             '\t\t\t(isStereo ? 1 : 0) + "|" + worldState.version + "|" + worldState.totalActiveSplats + "|" +',
+            '\t\t\tsrXform + "|" +',
             '\t\t\tsrPos.x + "," + srPos.y + "," + srPos.z + "|" + srFwd.x + "," + srFwd.y + "," + srFwd.z + "|" +',
             '\t\t\t// ⚠️ 投影相关的一切也必须进 key：fov / near / far / 投影矩阵 / 剔除阈值。',
             '\t\t\t// 只比位姿的话，导入时应用改了 fov（相机没动）就会复用旧投影 ⇒ 模型画到别处',
@@ -519,6 +528,144 @@ if (fs.existsSync(hybridPath)) {
     }
 } else {
     console.log('[SKIP] Patch 8b: ' + hybridPath + ' not found');
+}
+
+// Patch 9（transform-palette 在 unified 通路生效，2026-10-09）：让 copy-to-workbuffer 片元
+// 应用我们的 per-splat 变换调色板。
+//
+// 症状：WebGPU（默认后端 = unified/GPU 排序）上拖变换 gizmo（移动/旋转/缩放）画面毫无反应；
+//   `verify-transform-palette` 的「palette transform moves the splats」恒为 0 px。
+// 根因（两处，缺一不可，见 docs/verify-套件排查结论-2026-10-08.md §1 第五~十一轮）：
+//   ① 索引纹理没绑上。`splatTransform` 原先是 SplatRoom 手搓的一张裸 `Texture`，只靠
+//      `material.setParameter` 撞名字——那只能命中**每实例**材质。引擎真正给 copy-to-workbuffer
+//      材质做的绑定是 `GSplatResourceBase.configureMaterial()` 里
+//      `for (const [name, texture] of this.streams.textures) material.setParameter(name, texture)`，
+//      即**流（stream）纹理**；`splatColor`/`transformA`/`transformB` 正是这样绑的。
+//      （SplatRoom 侧改成 `format.addExtraStreams(...)` 注册，见 src/splat/splat.ts。）
+//   ② work buffer 是**世界空间快照**，变换改了必须强制重传一次，否则投影器读到的还是旧 center。
+//      （SplatRoom 侧 `scene.ts` 的 `ensureUnifiedTransformRefresh()` 负责。）
+// 本补丁只做第 ①/② 之外的最后一块：**在 copy-to-workbuffer 里真的把矩阵乘上去**。
+//
+// 为什么落点在这里（不能放投影器）：unified 的 work buffer 存**世界空间** center，
+//   而变换调色板的矩阵是**局部空间**的；copy-to-workbuffer 这一步正是 local→world 的转换点，
+//   在这里先对**局部** center 施加 M、再做 `matrix_model *`，与 per-instance 通的
+//   `model * transpose(M) * local` 完全等价。投影器的 `modifySplatCenter` 拿到的已经是世界坐标，
+//   套局部矩阵会错。
+//
+// 数学约定（与 `src/splat/transform-palette.ts` / `splat-shader-wgsl.ts` 逐位对齐）：
+//   · 调色板每矩阵占 3 个 texel，每行 512 个矩阵（= 512*3 个 texel 宽）；
+//     texel0/1/2 分别是 M 的**第 0/1/2 列**（xyz = 线性部分，w = 平移分量）。
+//   · center：`c' = L·c + t`（与 `model * transpose(M)` 等价，M 为局部变换）。
+//   · 线性部分走极分解 `L = R·S`：gizmo 的线性部分就是「旋转 ∘ 缩放」，于是
+//     `col_i(L) = s_i · (R 的第 i 列)` ⇒ **归一化直接取回 R，长度就是 S 的对角**（无需迭代求逆）。
+//     rotation ← `model_rotation ∘ R ∘ srcRotation`（与引擎自己在同文件里的
+//     `quatMul(model_rotation, srcRotation)` 同一约定，四元数分量序 xyzw）；
+//     scale ← `srcScale * diag(S)`，再交给原来的 `model_scale *`。
+//   · 无旋转/无缩放（纯平移）时 R = I、S = I ⇒ 对译文逐位精确、对现有画面零影响。
+// 风险面：本 chunk 只在 WebGPU 的 GPU 排序（hybrid/unified）通路编译；WebGL2 走
+//   per-instance（quad renderer）+ GLSL + `splat-shader.ts`，不受影响。
+const copyToWorkbufferPath = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'frag', 'gsplatCopyToWorkbuffer.js');
+const srMarker9 = 'SplatRoom patch 9';
+
+if (fs.existsSync(copyToWorkbufferPath)) {
+    let cw = fs.readFileSync(copyToWorkbufferPath, 'utf8');
+    if (cw.includes(srMarker9)) {
+        console.log('[OK] Patch 9 already applied: copy-to-workbuffer applies the palette transform');
+    } else {
+        const declAnchor = '\n@fragment\nfn fragmentMain(input: FragmentInput) -> FragmentOutput {';
+        const elseAnchor = '\t#else\n' +
+            '\t\tvar modelCenter = getCenter();\n' +
+            '\t\tworldCenter = (uniform.matrix_model * vec4f(modelCenter, 1.0)).xyz;\n' +
+            '\t\tvar center: SplatCenter;\n' +
+            '\t\tinitCenter(modelCenter, &center);\n' +
+            '\t\tlet srcRotation = getRotation().yzwx;\n' +
+            '\t\tlet srcScale = getScale();';
+
+        const declCode = '\n' +
+            '// ' + srMarker9 + ': per-splat palette transform (SplatRoom).\n' +
+            '// splatTransform is declared by the engine from the format stream list\n' +
+            '// (storage = GSPLAT_STREAM_RESOURCE), so only the palette needs declaring here.\n' +
+            '// NOT applied through the projector: the work buffer stores world-space\n' +
+            '// centers, and this is the local -> world step.\n' +
+            'var transformPalette: texture_2d<f32>;\n' +
+            '\n' +
+            'fn srQuatFromMat3(m: mat3x3f) -> vec4f {\n' +
+            '\tlet tr: f32 = m[0][0] + m[1][1] + m[2][2];\n' +
+            '\tif (tr > 0.0) {\n' +
+            '\t\tlet s: f32 = sqrt(tr + 1.0) * 2.0;\n' +
+            '\t\treturn vec4f((m[1][2] - m[2][1]) / s, (m[2][0] - m[0][2]) / s, (m[0][1] - m[1][0]) / s, 0.25 * s);\n' +
+            '\t}\n' +
+            '\tif (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {\n' +
+            '\t\tlet s: f32 = sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]) * 2.0;\n' +
+            '\t\treturn vec4f(0.25 * s, (m[0][1] + m[1][0]) / s, (m[2][0] + m[0][2]) / s, (m[1][2] - m[2][1]) / s);\n' +
+            '\t}\n' +
+            '\tif (m[1][1] > m[2][2]) {\n' +
+            '\t\tlet s: f32 = sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]) * 2.0;\n' +
+            '\t\treturn vec4f((m[0][1] + m[1][0]) / s, 0.25 * s, (m[1][2] + m[2][1]) / s, (m[2][0] - m[0][2]) / s);\n' +
+            '\t}\n' +
+            '\tlet s: f32 = sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]) * 2.0;\n' +
+            '\treturn vec4f((m[2][0] + m[0][2]) / s, (m[1][2] + m[2][1]) / s, 0.25 * s, (m[0][1] - m[1][0]) / s);\n' +
+            '}\n' +
+            '\n' +
+            '// Apply the local-space palette matrix for this splat. rotation is xyzw,\n' +
+            '// matching getRotation().yzwx and the engine quatMul convention.\n' +
+            'fn applyPaletteTransform(center: ptr<function, vec3f>, rotation: ptr<function, vec4f>, scale: ptr<function, vec3f>) {\n' +
+            '\tlet transformIndex: u32 = textureLoad(splatTransform, splat.uv, 0).r;\n' +
+            '\tif (transformIndex == 0u) {\n' +
+            '\t\treturn;\n' +
+            '\t}\n' +
+            '\t// 512 matrices per palette row (must match src/splat/transform-palette.ts).\n' +
+            '\tlet u: i32 = i32(transformIndex % 512u) * 3;\n' +
+            '\tlet v: i32 = i32(transformIndex / 512u);\n' +
+            '\tlet c0: vec4f = textureLoad(transformPalette, vec2i(u, v), 0);\n' +
+            '\tlet c1: vec4f = textureLoad(transformPalette, vec2i(u + 1, v), 0);\n' +
+            '\tlet c2: vec4f = textureLoad(transformPalette, vec2i(u + 2, v), 0);\n' +
+            '\tlet l0: vec3f = c0.xyz;\n' +
+            '\tlet l1: vec3f = c1.xyz;\n' +
+            '\tlet l2: vec3f = c2.xyz;\n' +
+            '\t// 调色板没绑上（读到全 0）时**不做变换**，而不是把缩放乘成 0（那会让模型整个消失）。\n' +
+            '\tif (length(l0) + length(l1) + length(l2) < 1e-6) {\n' +
+            '\t\treturn;\n' +
+            '\t}\n' +
+            '\tlet c: vec3f = *center;\n' +
+            '\t*center = l0 * c.x + l1 * c.y + l2 * c.z + vec3f(c0.w, c1.w, c2.w);\n' +
+            '\t// polar decomposition L = R * S, exact for rotate-then-scale (what the gizmo builds)\n' +
+            '\tlet k: f32 = 1e-8;\n' +
+            '\tlet s0: f32 = max(length(l0), k);\n' +
+            '\tlet s1: f32 = max(length(l1), k);\n' +
+            '\tlet s2: f32 = max(length(l2), k);\n' +
+            '\tlet r: mat3x3f = mat3x3f(l0 / s0, l1 / s1, l2 / s2);\n' +
+            '\t*rotation = vec4f(quatMul(half4(srQuatFromMat3(r)), half4(*rotation)));\n' +
+            '\t*scale = *scale * vec3f(s0, s1, s2);\n' +
+            '}\n' +
+            '@fragment\n' +
+            'fn fragmentMain(input: FragmentInput) -> FragmentOutput {';
+
+        const elseCode = '\t#else\n' +
+            '\t\tvar modelCenter = getCenter();\n' +
+            '\t\tvar srcRotation: vec4f = getRotation().yzwx;\n' +
+            '\t\tvar srcScale: vec3f = getScale();\n' +
+            '\t\t// ' + srMarker9 + ': palette transform in LOCAL space, before the model transform.\n' +
+            '\t\tapplyPaletteTransform(&modelCenter, &srcRotation, &srcScale);\n' +
+            '\t\tworldCenter = (uniform.matrix_model * vec4f(modelCenter, 1.0)).xyz;\n' +
+            '\t\tvar center: SplatCenter;\n' +
+            '\t\tinitCenter(modelCenter, &center);';
+
+        const problems = [];
+        if (countOcc(cw, declAnchor) !== 1) problems.push('decl anchor x' + countOcc(cw, declAnchor));
+        if (countOcc(cw, elseAnchor) !== 1) problems.push('else anchor x' + countOcc(cw, elseAnchor));
+        if (problems.length) {
+            console.log('[FAIL] Patch 9: anchors not unique (' + problems.join(', ') + ') - skipping');
+            process.exitCode = 1;
+        } else {
+            cw = cw.replace(declAnchor, declCode);
+            cw = cw.replace(elseAnchor, elseCode);
+            fs.writeFileSync(copyToWorkbufferPath, cw);
+            console.log('[APPLIED] Patch 9: copy-to-workbuffer applies the per-splat palette transform');
+        }
+    }
+} else {
+    console.log('[SKIP] Patch 9: ' + copyToWorkbufferPath + ' not found');
 }
 
 console.log('[SplatRoom] Patches complete.');

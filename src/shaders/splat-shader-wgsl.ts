@@ -748,7 +748,11 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
 // `initCenter` with the per-splat transform palette applied to the model matrix,
 // mirroring `gsplatCenter` in splat-shader.ts.
 const gsplatCenterWGSL = /* wgsl */`
-var splatTransform: texture_2d<u32>;            // per-splat index into the transform palette
+// ⚠️ splatTransform 的声明**不能写在这里** —— 它现在是引擎的流（storage = GSPLAT_STREAM_RESOURCE），
+// 声明由 format.getInputDeclarations() 生成并注入 gsplatDeclarationsVS 这个 chunk
+// （本 chunk 经 gsplatCommonVS 包含它），自己再声明一次会重复定义、编译失败。
+// 引擎生成的正是 "var splatTransform: texture_2d<u32>;"，与本处原先那行逐字相同。
+// 见 docs/verify-套件排查结论-2026-10-08.md §1 第十一轮。
 var transformPalette: texture_2d<f32>;          // palette of transform matrices
 
 fn applyPaletteTransform(model: mat4x4f) -> mat4x4f {

@@ -24,6 +24,23 @@ class TransformPalette {
     alloc: (num?: number) => number;
     free: (num?: number) => void;
     texture: Texture;
+    /**
+     * 内容版本号：`alloc` / `free` / `setTransform` 各 +1。
+     *
+     * unified 通路的 work buffer 是**世界空间快照**（copy-to-workbuffer 那一步算出来的），
+     * 所以调色板一改就必须**强制重传**一次，否则投影器读到的还是旧 center ⇒ 拖变换 gizmo
+     * 画面无反应。`scene.ts` 的 `ensureUnifiedTransformRefresh()` 每帧比这个版本号 +
+     * `transformTexture.uploadVersion` 来触发重传。
+     */
+    version = 0;
+    /**
+     * 调色板**纹理对象**被换掉时（`alloc` 触发的扩容）的回调。
+     *
+     * 为什么需要：`transformPalette` 现在是靠 `resource.parameters` 绑进 unified 那份
+     * copy-to-workbuffer 材质的，而扩容会 new 一张新纹理 —— 不通知的话引擎手里还是旧的那张。
+     * `Splat.bindAsset()` 负责登记这个回调。
+     */
+    onTextureRealloc: ((texture: Texture) => void) | null = null;
 
     constructor(device: GraphicsDevice, initialSize = 4096) {
         let texture: Texture;
@@ -53,6 +70,7 @@ class TransformPalette {
 
             texture = newTexture;
             data = newData;
+            this.onTextureRealloc?.(texture);
         };
 
         this.getTransform = (index: number, transform: Mat4) => {
@@ -69,6 +87,7 @@ class TransformPalette {
             }
 
             texture.upload();
+            this.version++;
         };
 
         // index of the next available matrix. index 0 is identity.
@@ -84,11 +103,14 @@ class TransformPalette {
 
             nextIdx += num;
 
+            this.version++;
+
             return result;
         };
 
         this.free = (num = 1) => {
             nextIdx -= num;
+            this.version++;
         };
 
         Object.defineProperty(this, 'texture', { get() {
