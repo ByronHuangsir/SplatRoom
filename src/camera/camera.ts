@@ -735,6 +735,18 @@ class Camera extends Element {
             return;
         }
 
+        // 把"这次真正渲染到多大的目标"告诉引擎的 unified 投影器（见 scripts/apply-patches.js
+        // 的 Patch 11）。为什么必须有这条：unified 的高斯足迹是**像素空间**的
+        // （投影器算 v1/v2 椭圆轴），而顶点着色器用引擎按**渲染目标**写的 `viewport_size`
+        // 把它换算成裁剪空间。投影器原本的兜底是 `device.width/height`（**画布**），
+        // 因为主相机从不设置 `cameraComponent.renderTarget`（运行时恒为 null）⇒
+        // 导出尺寸 ≠ 画布尺寸时两侧视口不一致，每颗高斯的半径整体差 canvas/target 倍：
+        // 4K 导出（画布约 1920）半径只剩 0.5 倍 ⇒ 画面**半透明、有碎点**；
+        // 小尺寸导出半径反而被放大 ⇒ 糊成一片。导出尺寸 == 画布尺寸时比值恰为 1，所以
+        // 「当前」分辨率那一档一直是对的（实测逐像素正确）。
+        // 代价为零：正常浏览时 targetSize 就等于画布尺寸 ⇒ 兜底值与原来逐位相同。
+        (globalThis as any).__SPLATROOM_RENDER_SIZE__ = { width, height };
+
         const { mainTarget, scene } = this;
 
         // early out if size is unchanged

@@ -744,4 +744,65 @@ if (fs.existsSync(projectorComputePath)) {
     console.log('[SKIP] Patch 10b: ' + projectorComputePath + ' not found');
 }
 
+// Patch 11（导出/视频的高斯足迹按**画布**尺寸算，2026-10-09）：投影器的视口必须等于渲染目标尺寸。
+//
+// 症状（真机扫描件 spirula.ply 776,185 点，同一相机、同一长宽比，只改导出分辨率）：
+//   模型在帧内的**外接框**几乎不变（96~98% × 64~70%），但**框内填充率**随分辨率单调掉：
+//     320x200 → 87.67%   640x400 → 72.66%   960x600 → 66.67%   1600x1000 → 60.28%   3200x2000 → 53.42%
+//   框内"空洞率"反向单调涨：0.11% → 0.90% → 2.94% → 3.91% → **6.84%**。
+//   WebGL2 同一组五个尺寸**逐项不变**（填充率 61.20 / 61.23 / 61.25 / 61.13 / 61.18，极差 0.12%）
+//   ⇒ unified（WebGPU GPU 排序）独有。用户现象：4K 导出/视频里模型**半透明、有碎点**，
+//   而「当前」分辨率导出（= 画布尺寸）逐像素正确。
+//
+// 另一组对照（导出尺寸**固定** 1600x1000，只改浏览器窗口 = 画布）：
+//   画布 640x367 → 填充 53.72% / 空洞 10.31%；1280x767 → 60.28% / 3.91%；2560x1567 → **70.51% / 0.83%**
+//   ⇒ 足迹跟着**画布**走，而不是跟着导出目标走。
+//
+// 根因（两处消费者拿到了不同的视口）：
+//   ① 投影器：`viewportWidth = rt ? rt.width : this.device.width`，其中 `rt = cameraComponent.renderTarget`。
+//      SplatRoom 的主相机**从不设置** `cameraComponent.renderTarget`（它用自己的 mainTarget 作为 app 的
+//      渲染目标；运行时读到的值恒为 **null**）⇒ 投影器永远拿到 `device.width/height` = **画布**尺寸。
+//      而 `focal = viewportWidth * projMat[0]`，`projMat[0] = 1/tan(hfov/2)` 与尺寸无关
+//      ⇒ **像素空间**的二维协方差（v1/v2 椭圆轴）整条按画布像素算。
+//   ② 顶点着色器：`clipOffset = corner * v1v2 * uniform.viewport_size.zw`，而 `viewport_size`
+//      是引擎 `renderer.js` 按**当前渲染目标**写进去的（实测 3200x2000 导出时 = 3200x2000）。
+//   两侧除法/乘法的视口不一致 ⇒ 画出来的半径整体差 **画布/目标** 倍：
+//     3200x2000 导出 + 1280 画布 ⇒ 半径只有 0.4 倍（面积 16%）⇒ 半透明 + 碎点；
+//     640x400 导出 ⇒ 半径 2 倍（面积 4 倍）⇒ 糊成一片、框内填充率虚高。
+//   `device.width == 目标宽度`（导出 = 窗口尺寸）时比值恰好为 1 ⇒ 那一档是对的（用户的「当前」档）。
+//
+// 修法：SplatRoom 把当前渲染目标尺寸挂到 `globalThis.__SPLATROOM_RENDER_SIZE__`
+//   （`src/camera/camera.ts` 的 `rebuildRenderTargets()`，即 mainTarget 真正被建/改尺寸的地方），
+//   本补丁只在**没有** `cameraComponent.renderTarget` 时用它兜底。有 rt 的通路（相机 PiP 预览
+//   `camera-preview.ts` 会显式设置）与拾取通路（显式传 width/height）都不受影响；
+//   正常浏览时目标尺寸 == 画布尺寸 ⇒ 数值逐位不变，WebGL2 更是完全不经过这条通路。
+const srMarker11 = 'SplatRoom patch 11';
+if (fs.existsSync(hybridPath)) {
+    let hy11 = fs.readFileSync(hybridPath, 'utf8');
+    if (hy11.includes(srMarker11)) {
+        console.log('[OK] Patch 11 already applied: projector viewport follows the render target');
+    } else {
+        const anchor11 = '\t\tconst viewportWidth = Math.floor((xrView ? xrView.viewport.z : rt ? rt.width : this.device.width) * rect.z);\n' +
+            '\t\tconst viewportHeight = Math.floor((xrView ? xrView.viewport.w : rt ? rt.height : this.device.height) * rect.w);';
+        if (countOcc(hy11, anchor11) !== 1) {
+            console.log('[FAIL] Patch 11: viewport anchor not unique (' + countOcc(hy11, anchor11) + ') - skipping');
+            process.exitCode = 1;
+        } else {
+            const replacement11 = '\t\t// ' + srMarker11 + ': 没有 cameraComponent.renderTarget 时不要退回**画布**尺寸。\n' +
+                '\t\t// 顶点着色器用引擎按**渲染目标**写的 viewport_size 把像素足迹换算成裁剪空间，\n' +
+                '\t\t// 两侧视口不一致会让每颗高斯的半径整体差 canvas/target 倍（导出 4K 时半透明、有碎点）。\n' +
+                '\t\tconst srRenderSize = globalThis.__SPLATROOM_RENDER_SIZE__;\n' +
+                '\t\tconst srViewportW = srRenderSize && srRenderSize.width > 0 ? srRenderSize.width : this.device.width;\n' +
+                '\t\tconst srViewportH = srRenderSize && srRenderSize.height > 0 ? srRenderSize.height : this.device.height;\n' +
+                '\t\tconst viewportWidth = Math.floor((xrView ? xrView.viewport.z : rt ? rt.width : srViewportW) * rect.z);\n' +
+                '\t\tconst viewportHeight = Math.floor((xrView ? xrView.viewport.w : rt ? rt.height : srViewportH) * rect.w);';
+            hy11 = hy11.replace(anchor11, replacement11);
+            fs.writeFileSync(hybridPath, hy11);
+            console.log('[APPLIED] Patch 11: projector viewport follows the render target size');
+        }
+    }
+} else {
+    console.log('[SKIP] Patch 11: ' + hybridPath + ' not found');
+}
+
 console.log('[SplatRoom] Patches complete.');
