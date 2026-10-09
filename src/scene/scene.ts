@@ -47,6 +47,7 @@ import { i18n } from '../ui/localization';
 
 // unified 钩子每帧算裁剪盒矩阵用的临时对象（避免每帧新建 Mat4）
 const clipToBoxLocal = new Mat4();
+const worldToBox = new Mat4();
 const invView = new Mat4();
 const invProj = new Mat4();
 // 特效用：view-projection 与它的逆（世界位移 → clip 位移 / clip → 世界中心）
@@ -1038,9 +1039,18 @@ class Scene {
                 invProj.copy(cam.projectionMatrix).invert();
                 clipToBoxLocal.mul2(clipToBoxLocal, invView);
                 clipToBoxLocal.mul2(clipToBoxLocal, invProj);
+                // ⚠️ 2026-10-09：上面那个 `inv(盒世界)·inv(视图)·inv(投影)` 只能用来算**角点相对中心
+                // 的偏移**了 —— 它反投影的是**引擎投影器**写的 clip，而这里的视图/投影矩阵来自组件，
+                // 两套一旦不一致，反投影出的世界点就偏，再被**盒子最薄的那个轴**放大：真机扫描件上
+                // 盒子装得下 100% 的高斯中心，探针却读到 max|盒内坐标| = 1.02（本该 ≤0.5），关掉预览
+                // 后模型成片被 discard（视口底行 99/100/100/100 → 47/68/77/59），WebGL2 同盒子纹丝不动。
+                // 所以硬判内外改用**不含相机**的 `worldToBox` + 投影器写在 projCache 槽 9..11 的
+                // 世界中心（见 unified-shaders.ts 的 srWorldToBox 与 Patch 10 的说明）。
+                worldToBox.copy(crop.pivot.getWorldTransform()).invert();
                 cropParams = {
                     enabled: 1,
                     matrix: clipToBoxLocal.data,
+                    worldToBox: worldToBox.data,
                     preview: crop.preview ? 1 : 0,
                     softEdge: crop.softEdge,
                     shape: crop.shape === 'box' ? 0 : crop.shape === 'cylinder' ? 1 : 2,

@@ -114,6 +114,18 @@ varying @interpolate(flat) srRingUV: f32;
 // 硬切（判内外）则与主线同式、结果一致。
 #ifndef PICK_PASS
     uniform srClipToBoxLocal: mat4x4f;
+    /**
+     * **世界 → 盒局部**（= inverse(盒世界变换)，**不含相机**）。
+     *
+     * 为什么需要它：盒内坐标原来是用 srClipToBoxLocal × proj / w 从 clip **反投影**出来的，
+     * 而那个 clip 是**引擎投影器**用 uniforms.viewProj 算的、srClipToBoxLocal 却由 JS 用
+     * cam.projectionMatrix × cam.viewMatrix 合成 —— 两套矩阵一旦不一致，反投影出的世界点就偏，
+     * 再被**盒子最薄的那个轴**放大。真机扫描件（776,185 点，盒半长 0.604/0.202/0.592）实测：
+     * 盒子装得下 100% 的高斯中心，探针却读到 max|盒内坐标| = 1.02（本该 ≤0.5）⇒ 关掉「预览」
+     * 后模型成片被 discard（视口底行 99/100/100/100 → 47/68/77/59），而 WebGL2 同一盒子一动不动。
+     * 现在改用**投影器写在 projCache 槽 9..11 的世界中心**经本矩阵直接算，判定与相机无关。
+     */
+    uniform srWorldToBox: mat4x4f;
     varying srBoxLocal: vec3f;
     /** splat **中心**的盒局部坐标（flat）—— 软边只在"中心本来就贴近边界"的高斯上生效 */
     varying @interpolate(flat) srBoxLocalCentre: vec3f;
@@ -410,20 +422,31 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     // ⚠️ 必须用**角的**位置、不能用 splat 中心的：用中心的话四个角同值 ⇒ 退化成"按 splat 硬切"，
     // 实测那样会把模型边界的一层壳整片丢掉（亮点占比掉 4.3%，而主线只掉 0.06%）。
     #ifndef PICK_PASS
-        let srCornerClip: vec4f = proj + vec4f(clipOffset, 0.0, 0.0);
-        let srBoxCorner: vec4f = uniform.srClipToBoxLocal * srCornerClip;
-        output.srBoxLocal = select(
-            vec3f(0.0),
-            srBoxCorner.xyz / srBoxCorner.w,
-            abs(srBoxCorner.w) > 1e-6
+        // ===== SplatRoom：裁剪盒的盒内坐标，**不经过相机** =====
+        // 中心：投影器写进 projCache 槽 9..11 的**世界中心**（改完 modifySplatCenter 的那份，
+        // 与真正画出来的中心一致）× srWorldToBox。这是硬判内外用的那份，必须精确。
+        let srWc: vec3f = vec3f(
+            bitcast<f32>(projCache[base + 9u]),
+            bitcast<f32>(projCache[base + 10u]),
+            bitcast<f32>(projCache[base + 11u])
         );
-        // 中心那份（flat）：给片元的**软边判定**用。为什么需要它见片元里那段注释。
-        let srBoxCentre: vec4f = uniform.srClipToBoxLocal * proj;
-        output.srBoxLocalCentre = select(
+        let srLocalCentre: vec3f = (uniform.srWorldToBox * vec4f(srWc, 1.0)).xyz;
+        output.srBoxLocalCentre = srLocalCentre;
+        // 角点：仍用旧的 clip 反投影，但只取**相对中心**的偏移（相机那点误差在"角点−中心"的
+        // 差值里基本抵消），再叠到上面那份精确的中心上。角点只影响软边/混合，不决定硬切。
+        let srClipCentre: vec4f = uniform.srClipToBoxLocal * proj;
+        let srClipCorner: vec4f = uniform.srClipToBoxLocal * (proj + vec4f(clipOffset, 0.0, 0.0));
+        let srCentreLocal: vec3f = select(
             vec3f(0.0),
-            srBoxCentre.xyz / srBoxCentre.w,
-            abs(srBoxCentre.w) > 1e-6
+            srClipCentre.xyz / srClipCentre.w,
+            abs(srClipCentre.w) > 1e-6
         );
+        let srCornerLocal: vec3f = select(
+            vec3f(0.0),
+            srClipCorner.xyz / srClipCorner.w,
+            abs(srClipCorner.w) > 1e-6
+        );
+        output.srBoxLocal = srLocalCentre + (srCornerLocal - srCentreLocal);
     #endif
     output.gaussianUV = half2(cornerClipped);
     #ifdef GSPLAT_USER_VARYINGS

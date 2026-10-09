@@ -112,6 +112,8 @@ export type UnifiedMaterialParams = {
         capAlpha?: number;
         /** 盒局部坐标的"中心 ↔ 四角"混合比例（1 = 纯角点） */
         cornerMix?: number;
+        /** 世界 → 盒局部（= inverse(盒世界变换)，不含相机）；见 unified-shaders.ts 的 srWorldToBox */
+        worldToBox?: ArrayLike<number>;
     };
     /**
      * 二期：粒子特效（散射 / 波纹入场 / 爆散收场）。字段与 per-instance 的 `uScatter*` / `uEffect*`
@@ -571,6 +573,11 @@ export function ensureUnifiedMaterial(scene: any, params: UnifiedMaterialParams 
         if (crop && crop.enabled > 0.5) {
             if (crop.matrix) {
                 pc.setArray(material, 'srClipToBoxLocal', crop.matrix);
+            }
+            // 世界→盒局部（不含相机）：盒内判定用它 + 投影器写在 projCache 里的世界中心，
+            // 这样判定与"引擎投影器用的 viewProj"是否等于组件上的投影矩阵无关（见着色器里的说明）。
+            if (crop.worldToBox) {
+                pc.setArray(material, 'srWorldToBox', crop.worldToBox);
             }
             pc.setScalar(material, 'srCropPreview', crop.preview ?? 0);
             pc.setScalar(material, 'srCropSoftEdge', crop.softEdge ?? 0.005);

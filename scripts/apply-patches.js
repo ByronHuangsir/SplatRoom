@@ -668,4 +668,80 @@ if (fs.existsSync(copyToWorkbufferPath)) {
     console.log('[SKIP] Patch 9: ' + copyToWorkbufferPath + ' not found');
 }
 
+// Patch 10（裁剪盒：让盒内判定不再依赖相机，2026-10-09）：
+// 把**世界中心**写进投影器的 projCache，供顶点着色器直接算盒内坐标。
+//
+// 症状（真机扫描件 spirula.ply 776,185 点复现，见 docs/裁剪盒-相机矩阵错配-2026-10-09.md）：
+//   裁剪盒装得下 **100%** 的高斯中心（countSplatsInside = 776185/776185、模型中心的盒内坐标 = 0.001），
+//   但关掉「显示外部（预览）」后视口底行点亮率 99/100/100/100 → **47/68/77/59**，成片消失；
+//   关掉裁切立刻精确恢复（99/100/99/89）。**WebGL2 同一盒子同一相机五步完全不变** ⇒ unified 独有。
+// 根因：unified 顶点着色器用 `srClipToBoxLocal × projCache里的clip / w` 反推盒内坐标，而
+//   `srClipToBoxLocal = inv(盒世界) × inv(cam.viewMatrix) × inv(cam.projectionMatrix)`（JS 侧），
+//   projCache 里的 clip 却是**引擎投影器**用 `uniforms.viewProj` 算的
+//   （`clipPos = uniforms.viewProj * vec4(center,1)`）。两套矩阵一旦不一致，反投影出的世界点就偏，
+//   再被**盒子最薄的那个轴**放大（spirula 盒半长 0.604/**0.202**/0.592 ⇒ 约 0.03 的误差 = 0.15 的盒内坐标）。
+//   着色器自带探针实测：`cropBoxProbe=3`（输出 splat **中心**的 max|盒内坐标|）在模型底部读到
+//   **0.82~1.02**，而所有中心都在盒内、本该 ≤0.5。已排除：`cam.viewMatrix` 与
+//   `inverse(相机节点世界变换)` **逐位相同**（差 0.000000）⇒ 不是矩阵过期。
+//
+// 修法：投影器本来就握着 `projected.center`（改完 modifySplatCenter 的**世界中心**），
+//   把它写进 projCache 的空槽位，顶点着色器用 `srWorldToBox`（= inv(盒世界)，**不含相机**）
+//   直接算盒内坐标。⇒ 判定与"引擎投影器用的 viewProj 是否等于组件上的投影矩阵"彻底无关。
+//   角点那份仍走旧的 clip 差值（相机误差在"角点−中心"的差值里基本抵消），只用于软边。
+//
+// 代价：projCache 的步长 9 → 12（多 3 个 f32 存世界中心）。`CACHE_STRIDE` 是**单一常量**
+//   （`gsplat-projector-constants.js`），投影器与 hybrid 绘制两侧都以 `{CACHE_STRIDE}` 定义注入，
+//   缓存 buffer 也是 `capacity * cacheStride * 4` ⇒ 改一处两边同步、分配自动跟上。
+const projectorConstantsPath = path.join(pcRoot, 'scene', 'gsplat-unified', 'gsplat-projector-constants.js');
+const projectorComputePath = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'compute-gsplat-projector.js');
+const srMarker10 = 'SplatRoom patch 10';
+
+// 10a: CACHE_STRIDE 9 -> 12
+if (fs.existsSync(projectorConstantsPath)) {
+    let pc10 = fs.readFileSync(projectorConstantsPath, 'utf8');
+    if (pc10.includes(srMarker10)) {
+        console.log('[OK] Patch 10a already applied: projCache stride is 12');
+    } else {
+        const anchor = 'const CACHE_STRIDE = 9;';
+        if (countOcc(pc10, anchor) !== 1) {
+            console.log('[FAIL] Patch 10a: CACHE_STRIDE anchor not unique (' + countOcc(pc10, anchor) + ')');
+            process.exitCode = 1;
+        } else {
+            pc10 = pc10.replace(anchor,
+                '// ' + srMarker10 + ': 9 -> 12 —— 多 3 个 f32 给"每 splat 的世界中心"，\n' +
+                '// 让裁剪盒的盒内判定不必再经过相机（见 scripts/apply-patches.js 的 Patch 10 说明）。\n' +
+                'const CACHE_STRIDE = 12;');
+            fs.writeFileSync(projectorConstantsPath, pc10);
+            console.log('[APPLIED] Patch 10a: projCache stride 9 -> 12');
+        }
+    }
+} else {
+    console.log('[SKIP] Patch 10a: ' + projectorConstantsPath + ' not found');
+}
+
+// 10b: 投影器把世界中心写进槽 9..11
+if (fs.existsSync(projectorComputePath)) {
+    let pj = fs.readFileSync(projectorComputePath, 'utf8');
+    if (pj.includes(srMarker10)) {
+        console.log('[OK] Patch 10b already applied: projector writes the world centre into projCache');
+    } else {
+        const anchor = '\t\tprojCache[base + 8u] = projected.splatId;';
+        if (countOcc(pj, anchor) !== 1) {
+            console.log('[FAIL] Patch 10b: splatId anchor not unique (' + countOcc(pj, anchor) + ')');
+            process.exitCode = 1;
+        } else {
+            pj = pj.replace(anchor, anchor + '\n' +
+                '\t\t// ' + srMarker10 + ': 世界中心（改完 modifySplatCenter 的那份），槽 9..11。\n' +
+                '\t\t// 裁剪盒用它 + inv(盒世界) 直接算盒内坐标 ⇒ 不再依赖相机矩阵。\n' +
+                '\t\tprojCache[base + 9u] = bitcast<u32>(projected.center.x);\n' +
+                '\t\tprojCache[base + 10u] = bitcast<u32>(projected.center.y);\n' +
+                '\t\tprojCache[base + 11u] = bitcast<u32>(projected.center.z);');
+            fs.writeFileSync(projectorComputePath, pj);
+            console.log('[APPLIED] Patch 10b: projector writes the world centre (slots 9..11)');
+        }
+    }
+} else {
+    console.log('[SKIP] Patch 10b: ' + projectorComputePath + ' not found');
+}
+
 console.log('[SplatRoom] Patches complete.');
