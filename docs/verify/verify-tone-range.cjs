@@ -82,6 +82,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             };
             scene.events.fire('camera.focus');
             await sleep2(2500);
+            // ⚠️ 2026-10-09：「框显所选」按用户要求改成**整个模型适配整个屏幕**后，模型不再铺满画布，
+            // 画布背景（白）就会被本套件的 blownPct 统计进去（实测 2.75%，而阈值是 < 1%），
+            // 5 条判据因此集体转红 —— 那是**取景语义变化**，不是调色回归。
+            // 本套件要的是"在模型上量调色"，所以**自己**把距离设回"模型铺满画布"：
+            // 距离 = framingRadius（旧「框显所选」的语义，见 camera.focus 的 fdist 换算）。
+            // 这样这套统计不再依赖产品侧的取景语义。
+            {
+                const r = splat.framingRadius();
+                const sceneRadius = scene.bound.halfExtents.length();
+                if (r > 0 && sceneRadius > 0) {
+                    scene.camera.setDistance(r / sceneRadius * scene.camera.fovFactor, 0);
+                    await sleep2(1200);
+                }
+            }
             splat.colorGradeEnabled = true;
             // 关掉会干扰亮度统计的东西
             splat.saturation = 1;

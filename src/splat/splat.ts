@@ -2228,6 +2228,77 @@ class Splat extends Element {
         return Math.max(radius, 1e-6);
     }
 
+    /**
+     * **集中区半径**：以密度重心为中心、半径 r 使得 r 内包含 `fraction`（默认 60%）的**高斯点**。
+     *
+     * 与 `framingRadius()` 的区别（两者都保留，语义不同）：
+     *   · `framingRadius()` = 按轴各取 1%~99% 分位的**裁剪包围盒半对角线** —— 回答"能框住模型多大范围"，
+     *     薄墙 / 长条 / 一端有拖尾的结构会把它拉大；
+     *   · `concentrationRadius()` = 按**点数占比**取分位距离 —— 回答"点最集中的那一坨有多大"，
+     *     与形状无关，只看点数分布。
+     * 用户 2026-10-09 要求「重置相机」按"高斯点 60% 集中区域"取景，所以用后者。
+     *
+     * 中心取**密度重心**（与 `focalPoint()` 同一套 不透明度 / 尺度 权重），这样半径内的点数占比
+     * 才是最大的 —— 换成 AABB 中心会让同一个半径装下更少的点。
+     */
+    concentrationRadius(fraction = 0.6): number {
+        const data = this.splatData;
+        const x = data?.getProp('x') as Float32Array;
+        const y = data?.getProp('y') as Float32Array;
+        const z = data?.getProp('z') as Float32Array;
+        const opacity = data?.getProp('opacity') as Float32Array;
+        const s0 = data?.getProp('scale_0') as Float32Array;
+        const s1 = data?.getProp('scale_1') as Float32Array;
+        const s2 = data?.getProp('scale_2') as Float32Array;
+        if (!data || !x || !y || !z) {
+            return this.worldBound.halfExtents.length();
+        }
+
+        const numSplats = data.numSplats;
+        // 与 framingRadius 同一套抽样上限（20 万）：取分位数只要趋势，13M 全扫要 ~500ms
+        const stride = Math.max(1, Math.ceil(numSplats / 200000));
+        const count = Math.ceil(numSplats / stride);
+
+        // 1) 密度重心（local 空间）——没有 opacity/scale 就退化成算术平均
+        const weighted = !!(opacity && s0 && s1 && s2);
+        let sumX = 0, sumY = 0, sumZ = 0, sumW = 0;
+        for (let i = 0, k = 0; k < count; i += stride, k++) {
+            let w = 1;
+            if (weighted) {
+                const op = 1 / (1 + Math.exp(-opacity[i]));
+                w = op / (1 + Math.exp(Math.max(s0[i], s1[i], s2[i])));
+            }
+            sumX += x[i] * w;
+            sumY += y[i] * w;
+            sumZ += z[i] * w;
+            sumW += w;
+        }
+        if (!(sumW > 0)) {
+            return this.worldBound.halfExtents.length();
+        }
+        const cx = sumX / sumW, cy = sumY / sumW, cz = sumZ / sumW;
+
+        // 2) 到重心的距离，取 fraction 分位（typed array 的 sort() 是数值序）
+        const dists = new Float32Array(count);
+        for (let i = 0, k = 0; k < count; i += stride, k++) {
+            const dx = x[i] - cx, dy = y[i] - cy, dz = z[i] - cz;
+            dists[k] = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        dists.sort();
+        const q = Math.min(count - 1, Math.max(0, Math.round((count - 1) * fraction)));
+        const local = dists[q];
+
+        // 3) local → world（与 denseRadius/framingRadius 同一套近似：三轴平均缩放）
+        const ws = this.entity.getWorldTransform().getScale();
+        const s = (ws.x + ws.y + ws.z) / 3;
+        const radius = local * s;
+
+        if (!Number.isFinite(radius) || radius <= 0) {
+            return Math.max(this.worldBound.halfExtents.length(), 1e-6);
+        }
+        return Math.max(radius, 1e-6);
+    }
+
     move(position?: Vec3, rotation?: Quat, scale?: Vec3) {
         const entity = this.entity;
         if (position) {

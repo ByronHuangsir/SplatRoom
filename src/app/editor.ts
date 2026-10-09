@@ -579,44 +579,40 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
 
     // camera.focus
 
+    // 2026-10-09 用户要求（1）：右侧工具栏「框显所选」改成**把整个模型适配到整个屏幕**。
+    //
+    // 为什么需要自己算距离：`camera.focus({ radius })` 的语义是**把相机放到离焦点 radius 远**
+    // （`focalRadius / sceneRadius * fovFactor` 与 onUpdate 的 `distance * sceneRadius / fovFactor`
+    // 正好抵消，见 camera.ts:1001 / :291），并不是"把一个半径 radius 的球装进画面"。
+    // 要后者所需距离是 `R / sin(半 fov)`，而且要按**较紧的那个轴**算 —— `camera.fov` 是较大轴的
+    // fov（见 fovFactor 的注释），横屏下竖直方向更紧，只按 fov 算模型会从上下溢出。
+    const fitDistanceForRadius = (radius: number, margin = 1.05) => {
+        const cam = scene.camera;
+        const view = cam.targetSize;
+        const aspect = (view?.width > 0 && view?.height > 0) ? view.width / view.height : 1;
+        const halfLarge = Math.max(cam.fov, 1e-4) * Math.PI / 180 * 0.5;
+        const tanLarge = Math.tan(halfLarge);
+        const tanTight = aspect >= 1 ? tanLarge / aspect : tanLarge * aspect;
+        const halfTight = Math.atan(tanTight);
+        const dist = radius / Math.max(Math.sin(halfTight), 1e-4) * margin;
+        return Number.isFinite(dist) && dist > 0 ? dist : radius;
+    };
+
     events.on('camera.focus', () => {
         // Exit Camera View Mode so focus takes effect on the viewport camera
         scene.camera.cameraViewMode = false;
 
-        // a tool with its own volume (sphere/box selection) frames that instead
-        // of the selection bound
-        const toolFocus = events.invoke('tool.focus') as { position: Vec3, radius: number } | null;
-        if (toolFocus) {
-            scene.camera.focus({ focalPoint: toolFocus.position, radius: toolFocus.radius, speed: 1 });
-            return;
-        }
-
-        const splats = selectedSplats();
+        // 整个模型 = 所有 splat 世界包围盒的并集（`scene.bound` 就是它，见 Scene.bound）。
+        const splats = scene.getElementsByType(ElementType.splat) as Splat[];
         if (splats.length === 0) {
             scene.camera.focus();
             return;
         }
-        const splat = splats[0];
-
-        // if selected splats are in a group, use the group's combined center
-        const group = scene.groupManager.getForSplat(splat);
-        if (group && group.size > 1) {
-            const fp = group.focalPoint;
-            const br = group.radius;
-            scene.camera.focus({
-                focalPoint: fp,
-                radius: br,
-                speed: 1
-            });
-            return;
-        }
-
-        // Focal point = density-weighted center, radius = 密集区半径。
-        // 2026-09-20 用户 2000 万点实测 ④：原来用 AABB 半对角线，被远处噪声点撑到 16115，
-        // 而密集区只有 153 —— 相机落到 8 km 外，"框显所选"看到的不是完整模型而是一个点。
+        const bound = scene.bound;
+        const radius = bound.halfExtents.length();
         scene.camera.focus({
-            focalPoint: splat.focalPoint(),
-            radius: splat.framingRadius(),
+            focalPoint: bound.center,
+            radius: fitDistanceForRadius(radius > 0 ? radius : 1),
             speed: 1
         });
     });
@@ -636,17 +632,17 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
             camera.setDistance(pose.distance, 1);
         } else {
             // Orbit mode (or no snapshot yet).
-            // 2026-09-20 用户 2000 万点实测 ⑤：重置相机应当回到"模型密集区域斜上方 15°"，
-            // 而不是固定的"原点 + 初始缩放" —— 对一张跨度 18 km（被噪声点撑开）的扫描件，
-            // 那个视角什么都看不到（实测相机停在离模型 13629 处，密集区半径只有 153）。
-            // 取景用与 camera.focus() 同一套（密集中心 + 密集半径），仰角 -15°：
-            // calcForwardVec 的 y = sin(-elev) > 0 ⇒ 相机在焦点上方 15°、俯视模型。
+            // 2026-10-09 用户要求（2）：重置相机 = **缩放到"高斯点 60% 集中区域" + 正面 15°**。
+            // 半径改用 `concentrationRadius(0.6)`（以密度重心为中心、装下 60% 点数的最小半径），
+            // 它比 `framingRadius()`（1%~99% 裁剪包围盒半对角线）更贴"用户真正在看的那一坨"，
+            // 也不会被薄墙 / 一端拖尾拉大。仰角仍是 -15°（calcForwardVec 的 y = sin(-elev) > 0
+            // ⇒ 相机在焦点上方 15°、俯视模型），方位角 0 = 正面。
             const splats = scene.getElementsByType(ElementType.splat) as Splat[];
             const splat = splats[0];
             if (splat) {
                 scene.camera.focus({
                     focalPoint: splat.focalPoint(),
-                    radius: splat.framingRadius(),
+                    radius: fitDistanceForRadius(splat.concentrationRadius(0.6)),
                     speed: 1
                 });
                 scene.camera.setAzimElev(0, -15, 1);
@@ -674,20 +670,12 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         // switch to ortho mode
         scene.camera.ortho = true;
 
-        // Re-fit the model into the ortho view, centered on the CURRENT focal
-        // point (the point the user is orbiting around —their "focus"), not
-        // the raw scene AABB center. Without this the perspective zoom distance
-        // carries over into orthoHeight (model looks tiny / off-screen), and the
-        // view centers on the wrong point. focus() preserves the axial view just
-        // set and only recomputes distance + refocuses on the existing pivot.
-        const focusPoint = scene.camera.focalPoint.clone();
-        const bound = scene.bound;
-        const radius = bound.halfExtents.length();
-        scene.camera.focus({
-            focalPoint: focusPoint,
-            radius: radius > 0 ? radius : 1,
-            speed: 0
-        });
+        // 2026-10-09 用户要求（3）：正射轴视图**以当前视角为基准，不缩放模型**。
+        // 这里原来还会 `focus({ radius: scene.bound.halfExtents.length() })` 重新取景，
+        // 于是每点一次轴都要按**整个模型包围盒**重算距离 ⇒ 模型被缩掉（扫描件里 AABB 常被
+        // 远处噪声点撑大十几倍，一点轴模型就成一个小点）。现在只改朝向 + 切正射：
+        // 焦点、距离（以及由距离推出的 orthoHeight，见 camera.ts:921）全部保持不动。
+        // 上面 scene.camera.ortho = true 已经会 fire 'camera.ortho'，各 gizmo 自己按新投影重算尺寸。
     });
 
     // returns true if the selected splat has selected gaussians

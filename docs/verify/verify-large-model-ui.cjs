@@ -164,10 +164,30 @@ const litStats = async (page) => {
 
             const framingRadius = splat.framingRadius();
             const aabbRadius = splat.worldBound.halfExtents.length();
+            // 2026-10-09：取景语义按用户要求改了两处，这里跟着改成"对着期望距离断言"：
+            //   · 「框显所选」= **整个模型适配整个屏幕**（以 scene.bound 全 AABB 为准）
+            //   · 「重置相机」= 缩放到**高斯点 60% 集中区域**（concentrationRadius(0.6)）
+            // 两者都把半径 R 换算成"刚好装进屏幕"的相机距离 R / sin(半 fov) × 1.05，
+            // 与 src/app/editor.ts 的 fitDistanceForRadius 同一式（这里独立写一遍做交叉验证）。
+            // 旧断言是"距离 / 取景半径 < 3"（当时两者都在密集区尺度上）—— 对新语义不再成立，
+            // 因为「框显所选」现在**故意**按被噪声点撑大的全 AABB 取景。
+            const r60 = splat.concentrationRadius(0.6);
+            const fitDist = (radius, margin = 1.05) => {
+                const view = cam.targetSize;
+                const aspect = (view && view.width > 0 && view.height > 0) ? view.width / view.height : 1;
+                const halfLarge = Math.max(cam.fov, 1e-4) * Math.PI / 180 * 0.5;
+                const tanLarge = Math.tan(halfLarge);
+                const tanTight = aspect >= 1 ? tanLarge / aspect : tanLarge * aspect;
+                const halfTight = Math.atan(tanTight);
+                return radius / Math.max(Math.sin(halfTight), 1e-4) * margin;
+            };
+            const focalArr = () => { const f = cam.focalPoint; return [f.x, f.y, f.z]; };
 
             scene.events.fire('camera.focus');
             await sleep2(4000);
             const afterFocus = {
+                distToFocal: +dist(pos(), focalArr()).toFixed(2),
+                expected: +fitDist(aabbRadius).toFixed(2),
                 distToDense: +dist(pos(), denseArr).toFixed(2),
                 ratio: +(dist(pos(), denseArr) / framingRadius).toFixed(2),
                 cameraY: +pos()[1].toFixed(2),
@@ -178,6 +198,8 @@ const litStats = async (page) => {
             await sleep2(4000);
             const p = pos();
             const afterReset = {
+                distToFocal: +dist(p, focalArr()).toFixed(2),
+                expected: +fitDist(r60).toFixed(2),
                 distToDense: +dist(p, denseArr).toFixed(2),
                 ratio: +(dist(p, denseArr) / framingRadius).toFixed(2),
                 cameraY: +p[1].toFixed(2),
@@ -187,7 +209,11 @@ const litStats = async (page) => {
                 azimuth: +(cam.azim ?? 0).toFixed(1)
             };
 
-            return { framingRadius: +framingRadius.toFixed(3), aabbRadius: +aabbRadius.toFixed(1), denseRadius: +splat.denseRadius().toFixed(3), afterFocus, afterReset };
+            return {
+                framingRadius: +framingRadius.toFixed(3), aabbRadius: +aabbRadius.toFixed(1),
+                r60: +r60.toFixed(3), denseRadius: +splat.denseRadius().toFixed(3),
+                afterFocus, afterReset
+            };
         });
 
         const checks = [
@@ -202,13 +228,17 @@ const litStats = async (page) => {
                 detail: `overlayDraw=${deleted.overlayDraw}、全部行=${deleted.totalRows}、可见行=${deleted.visible}`
             },
             {
-                name: '④ 框显所选：相机到密集中心的距离 / 取景半径 是个位数（修复前实测 ×54）',
-                pass: framing.afterFocus.ratio < 3,
+                name: '④ 框显所选：把**整个模型**（全 AABB）适配到屏幕（相机距离 = R/sin(半 fov)×1.05）',
+                pass: framing.afterFocus.expected > 0 &&
+                    Math.abs(framing.afterFocus.distToFocal - framing.afterFocus.expected) / framing.afterFocus.expected < 0.05,
                 detail: JSON.stringify(framing.afterFocus)
             },
             {
-                name: '⑤ 重置相机：相机在焦点上方、仰角 -15°、距离/半径 是个位数',
-                pass: framing.afterReset.above === true && Math.abs(framing.afterReset.elevation + 15) < 3 && framing.afterReset.ratio < 3,
+                name: '⑤ 重置相机：缩放到高斯点 60% 集中区域 + 焦点上方、仰角 -15°',
+                pass: framing.afterReset.above === true &&
+                    Math.abs(framing.afterReset.elevation + 15) < 3 &&
+                    framing.afterReset.expected > 0 &&
+                    Math.abs(framing.afterReset.distToFocal - framing.afterReset.expected) / framing.afterReset.expected < 0.05,
                 detail: JSON.stringify(framing.afterReset)
             },
             {
