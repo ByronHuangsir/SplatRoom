@@ -59,6 +59,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const results = await page.evaluate(async () => {
         const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
         const checks = [];
+        const na = [];
         const add = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
         const scene = window.scene;
         const splat = scene.getElementsByType('splat').slice(-1)[0];
@@ -113,7 +114,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
         // ---- 5. 实测：派发间隔落在一帧量级（不是恒定 100 ms） ----
         const posts = [];
-        const ws = splat.entity.gsplat.instance.sorter;
+        // unified（WebGPU GPU 排序）通路没有 per-instance CPU sorter（src/splat/splat.ts:1162）。
+        // 前四段测的是 SplatRoom 自己的自适应间隔/代价函数（两条通路都在），这一段测的是
+        // **worker 派发节奏** —— 在 unified 上不存在 ⇒ 显式记为 N/A，不冒充通过。
+        const ws = splat.entity.gsplat.instance?.sorter;
+        if (!ws || !ws.worker) {
+            na.push('measured dispatch interval: unified 通路无 per-instance CPU sorter（该通路由 Patch 7 的复用 key 覆盖）');
+        } else {
         const realPost = ws.worker.postMessage.bind(ws.worker);
         ws.worker.postMessage = (msg, ...rest) => {
             if (msg && msg.cameraDirection) posts.push(performance.now());
@@ -141,9 +148,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         add('measured dispatch interval on a small model is one-frame-ish, not the old 100 ms floor',
             Number.isFinite(p50) && p50 < 60,
             `posts=${posts.length} gapP50=${Number.isFinite(p50) ? p50.toFixed(1) : 'n/a'}ms (old constant floor was 100ms)`);
+        }
 
         tune(null);
-        return { checks, numSplats: splat.numSplats };
+        return { checks, na, numSplats: splat.numSplats };
     });
 
     console.log(JSON.stringify({ url: URL, model: MODEL, ...results, errors, failed: results.checks.filter((c) => !c.pass).length }, null, 1));

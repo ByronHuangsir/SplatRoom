@@ -150,7 +150,9 @@ class SplatOverlay extends Element {
     private gpuOrderTexture: Texture | null = null;
 
     private ensureGpuOrderTexture() {
-        const dims = (this.splat?.entity as any)?.gsplat?.instance?.resource?.textureDimensions;
+        // unified 通路没有 instance，尺寸退回 resource（`splat.ts:1162` 同一条理由）。
+        const dims = (this.splat?.entity as any)?.gsplat?.instance?.resource?.textureDimensions ??
+            ((this.splat?.entity as any)?.gsplat?.resource ?? (this.splat as any)?.asset?.resource)?.textureDimensions;
         if (!dims) {
             return null;
         }
@@ -202,8 +204,21 @@ class SplatOverlay extends Element {
         // instead of throwing on undefined.width, which would abort the whole load.
         const orderTexture: Texture = instance?.orderTexture ?? null;
         const isWebGPU = this.scene.graphicsDevice.isWebGPU;
-        if (!instance || !instance.sorter || !instance.resource || !splat.stateTexture ||
-            (!isWebGPU && !orderTexture)) {
+        // ⚠️ 2026-10-09：unified（WebGPU GPU 排序）通路下**没有** per-instance 实例与 sorter
+        // —— `entity.gsplat.instance === null`（见 src/splat/splat.ts:1162）。原来这条门禁无条件
+        // 要求 `instance && instance.sorter`，于是 overlay 在该通路上**永远** orderReady=false、
+        // enabled=false ⇒「中心点模式」在 WebGPU（默认后端）上整个不工作，而且中心点模式会关掉
+        // 高斯绘制 ⇒ 画面几乎全黑（实测 lit 99.6% → 5.9%，见 verify-centers-overlay）。
+        // 本文件后面的代码本来就已经为 WebGPU 写了分支（identity order texture、按全部行数绘制），
+        // 只是被这条门禁挡住了，所以这里按通路放宽：
+        //   · WebGL2：照旧要求 instance + sorter + orderTexture（顺序来自 CPU 排序）；
+        //   · WebGPU：只要 resource + stateTexture 就够（顺序由引擎的 GPU 排序负责，
+        //     overlay 用自己按需建的 identity order texture 直接索引 splat）。
+        const gsplat = (splat.entity as any).gsplat;
+        const resource = ((isWebGPU ? (gsplat?.resource ?? (splat as any).asset?.resource) : instance?.resource) ??
+            (gsplat?.resource ?? (splat as any).asset?.resource)) as GSplatResource | undefined;
+        if (!resource || !splat.stateTexture ||
+            (!isWebGPU && (!instance || !instance.sorter || !orderTexture))) {
             this.splat = splat;
             this.orderReady = false;
             return;
@@ -216,7 +231,6 @@ class SplatOverlay extends Element {
         }
 
         // set up other uniforms
-        const resource = instance.resource as GSplatResource;
         material.setParameter('splatState', splat.stateTexture);
         material.setParameter('splatPosition', (resource as any).getTexture('transformA'));
         material.setParameter('splatTransform', splat.transformTexture);
@@ -255,8 +269,10 @@ class SplatOverlay extends Element {
                 this.setDrawCount(this.splat.splatData.numSplats);
             }
         };
-        this.sorter = instance.sorter;
-        this.sorter.on('updated', this.onSorterUpdated);
+        this.sorter = instance?.sorter ?? null;
+        // unified 通路没有 per-instance sorter ⇒ 不订阅（绘制行数已按"全部行"设好，
+        // 见上面的 setDrawCount 分支）。
+        this.sorter?.on('updated', this.onSorterUpdated);
 
         // initial count: WebGL2 asks the sorter for its visible prefix, WebGPU draws every
         // row (the shader filters locked/deleted)

@@ -100,7 +100,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             };
         };
         window.__curveEnabled = () => {
-            const material = splat.entity.gsplat.instance.material;
+            // WebGPU unified 通路没有 per-instance 实例（entity.gsplat.instance === null），
+            // 曲线参数写在同一块 unified 材质上（scene.ts 的 ensureUnifiedMaterial 每帧把它挂到
+            // `__SPLATROOM_UNIFIED_MATERIAL__`）。WebGL2 照旧从 instance.material 读。
+            // 与 verify-tone-range.cjs:119 同一处理。
+            const material = splat.entity.gsplat.instance?.material ?? globalThis.__SPLATROOM_UNIFIED_MATERIAL__;
             const p = material.getParameter('uCurveEnabled');
             return p && typeof p === 'object' && 'data' in p ? p.data : p;
         };

@@ -69,6 +69,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     await sleep(2500);
 
+    // unified（WebGPU GPU 排序）通路**没有** per-instance CPU sorter（src/splat/splat.ts:1162
+    // 「unified 通路下没有 per-instance sorter（中心点由引擎的 world/GPU 排序自己管）」），
+    // 而本套件测的正是那条 CPU 排序通路的位姿外推。在该通路上**显式报"不适用"**，
+    // 而不是崩在 `inst.sorter.worker` 上、也不是把"采不到样本"当成失败。
+    const backend = await page.evaluate(() => (window.scene.graphicsDevice.isWebGPU ? 'webgpu' : 'webgl2'));
+    const hasSorter = await page.evaluate(() => {
+        const s = window.scene.getElementsByType('splat').slice(-1)[0];
+        return !!(s && s.entity && s.entity.gsplat && s.entity.gsplat.instance &&
+            s.entity.gsplat.instance.sorter && s.entity.gsplat.instance.sorter.worker);
+    });
+    if (!hasSorter) {
+        console.log(JSON.stringify({
+            url: URL, model: MODEL, backend,
+            notApplicable: 'unified（GPU 排序）通路没有 per-instance CPU sorter，本套件测的是 CPU 排序的位姿外推（该通路由 Patch 7 的复用 key 覆盖）',
+            failed: 0
+        }, null, 1));
+        await browser.close();
+        return;
+    }
+
     // 装钩子：记录每次发给 worker 的相机方向、同一时刻的真实方向，以及**解析上的期望值**
     // （用当次的速度估计与 horizon 自己算一遍 Rodrigues 外推）。断言"实现 == 解析期望"，
     // 比断言"领先了几度"稳：小夹具上 λ 只有几毫秒，"领先角"本来就接近 0。

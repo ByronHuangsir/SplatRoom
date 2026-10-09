@@ -154,6 +154,9 @@ const pipStats = async (page) => {
             const scene = window.scene;
             const pip = scene.cameraPreview;
             const instance = scene.getElementsByType('splat')[0].entity.gsplat.instance;
+            // unified（WebGPU）通路下 instance 是 null —— 主视图材质改用 unified 那份，与
+            // verify-tone-range.cjs:119 同一处理。只用于 detail 输出，不参与判据。
+            const mainMaterial = instance?.material ?? globalThis.__SPLATROOM_UNIFIED_MATERIAL__;
             const entry = pip._pipSort && pip._pipSort.values().next().value;
             return {
                 hasTrack: pip.hasTrack,
@@ -163,7 +166,7 @@ const pipStats = async (page) => {
                 pipOrderKind: entry && entry.pipOrder ?
                     (entry.pipOrder.impl && 'buffer' in entry.pipOrder.impl ? 'buffer' : 'texture') : null,
                 mainOrderKind: (() => {
-                    const o = instance.material.getParameter('splatOrder');
+                    const o = mainMaterial ? mainMaterial.getParameter('splatOrder') : null;
                     if (!o) return null;
                     return o.impl && 'buffer' in o.impl ? 'buffer' : 'texture';
                 })(),
@@ -189,9 +192,16 @@ const pipStats = async (page) => {
             },
             {
                 name: 'private sort pipeline built',
-                // WebGL2 keeps its own R32U order texture, WebGPU an order storage buffer
-                pass: state.pipEntries === 1 && state.pipOrderKind === (backend === 'webgpu' ? 'buffer' : 'texture'),
-                detail: `entries=${state.pipEntries} pipOrder=${state.pipOrderKind} mainOrder=${state.mainOrderKind}`
+                // WebGL2 keeps its own R32U order texture, WebGPU an order storage buffer.
+                // ⚠️ unified（引擎 GPU 排序）通路下**没有** per-instance 实例，
+                // `camera-preview.ts:783 _ensurePipSort(instance)` 直接拿不到实例 ⇒ 私有排序
+                // 管线按**设计**不建（_pipSort 为空）。所以这条判据在该通路上改为断言那个设计，
+                // 而不是白给一个 pass；"预览真的画出模型 + 主视图不受影响"由下面两条像素级判据保证。
+                pass: backend === 'webgpu'
+                    ? (state.pipEntries === 0 && state.pipOrderKind === null)
+                    : (state.pipEntries === 1 && state.pipOrderKind === 'texture'),
+                detail: `entries=${state.pipEntries} pipOrder=${state.pipOrderKind} mainOrder=${state.mainOrderKind}` +
+                    (backend === 'webgpu' ? ' (unified: 私有排序管线按设计不建)' : '')
             },
             {
                 name: 'preview window shows the model',
