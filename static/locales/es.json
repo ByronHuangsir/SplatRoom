@@ -17,7 +17,7 @@
   "menu.edit.separate": "Separar",
   "menu.select": "Seleccionar",
   "menu.select.all": "Todo",
-  "menu.select.none": "Ninguno",
+  "menu.select.none": "Anular selección",
   "menu.select.invert": "Invertir",
   "menu.select.lock": "Bloquear selección",
   "menu.select.unlock": "Desbloquear todo",

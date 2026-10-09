@@ -859,6 +859,27 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         });
     });
 
+    // Esc —— **两级语义**（2026-10-09 用户要求，见 shortcut-manager.ts 的 'tool.deactivate' 绑定）：
+    //   ① 有工具在用（框选/套索/画笔/填充/吸管/球刷/球/盒/移动/旋转/缩放/测量/定向…）
+    //      → 先**停用工具**（选区保持不动，方便连续操作后再取消）；
+    //   ② 没有工具在用 → **取消选中**。
+    // 也就是说：工具开着时按第一次收工具、第二次才清选区；本来没工具时一次就清掉。
+    //
+    // 为什么是独立事件 `escape` 而不是挂到 `tool.deactivate` 上：那个事件是**代码里**
+    // "收起当前工具"的语义，被 color-panel / settings-panel / surface-panel /
+    // measure-tool / orient-tool 直接 fire；挂上去会让这些面板一关闭就清掉用户选区。
+    //
+    // 另有若干 Esc 消费者（弹窗/对话框/取色模式/退出浏览模式/右键菜单）—— 它们
+    // 要么让焦点离开 `document.body`（Shortcuts 会对非 body 目标整体早退），
+    // 要么在捕获阶段就把事件吃掉（右键菜单，见 context-menu.ts），所以不会误触发这里。
+    events.on('escape', () => {
+        if (events.invoke('tool.active')) {
+            events.fire('tool.deactivate');
+            return;
+        }
+        events.fire('select.none');
+    });
+
     events.on('select.mask', (op: 'add'|'remove'|'set'|'intersect', mask: Uint8Array | Uint32Array) => {
         selectedSplats().forEach((splat) => {
             events.fire('edit.add', new SelectOp(splat, op, mask));

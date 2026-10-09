@@ -12,6 +12,7 @@ import selectDuplicateSvg from './svg/select-duplicate.svg';
 import eyedropperSvg from './svg/select-eyedropper.svg';
 import floodSvg from './svg/select-flood.svg';
 import lassoSvg from './svg/select-lasso.svg';
+import selectNoneSvg from './svg/select-none.svg';
 import pickerSvg from './svg/select-picker.svg';
 import polygonSvg from './svg/select-poly.svg';
 import sphereSvg from './svg/select-sphere.svg';
@@ -44,6 +45,16 @@ class ContextMenu {
         }]);
 
         const selectSubmenu = new MenuPanel([{
+            // 取消选中（2026-10-09 用户要求）：复用主菜单「选择 → 取消选中」的同一文案
+            // （`menu.select.none`，已是各语言现成 key），避免再新增一套 i18n key、也保证
+            // 菜单与右键菜单叫法一致。没有选中项时置灰。
+            text: () => i18n.t('menu.select.none'),
+            icon: createSvg(selectNoneSvg),
+            isEnabled: () => events.invoke('selection.splats'),
+            onSelect: () => events.fire('select.none')
+        }, {
+            // separator
+        }, {
             text: () => i18n.t('context.select.rect'),
             icon: createSvg(pickerSvg),
             onSelect: () => events.fire('tool.rectSelection')
@@ -259,11 +270,18 @@ class ContextMenu {
         }, true);
 
         // close on Escape
+        //
+        // ⚠️ 2026-10-09：改成**捕获阶段**并吃掉事件。原来挂在 window 冒泡阶段且不
+        // stopPropagation ⇒ 焦点在 `document.body` 时，Shortcuts 的 document 冒泡监听
+        // 会先跑并把事件 stopPropagation 掉，于是 Esc 既轮不到这里、又（自 Esc 有了
+        // "取消选中"语义后）会顺手把选区清掉。捕获阶段先跑 = 菜单开着时 Esc 只关菜单。
         window.addEventListener('keydown', (e: KeyboardEvent) => {
             if (e.key === 'Escape' && !this.panel.hidden) {
+                e.stopPropagation();
+                e.preventDefault();
                 this.hide();
             }
-        });
+        }, true);
 
         // close on scroll or resize
         window.addEventListener('scroll', () => this.hide(), true);

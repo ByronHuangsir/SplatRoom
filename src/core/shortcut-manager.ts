@@ -57,7 +57,14 @@ const defaultShortcuts: Record<string, ShortcutBinding> = {
     'tool.brushSelection.smaller': { keys: ['['], repeat: true },
     'tool.brushSelection.bigger': { keys: [']'], repeat: true },
     'tool.sphereBrushSelection': { keys: ['b'], shift: 'required' },
-    'tool.deactivate': { keys: ['Escape'] },
+    // Esc 是**两级语义**（见 editor.ts 的 'escape' 处理器）：
+    //   有工具在用时 → 先停用工具；没有工具在用时 → 取消选中。
+    // 这里用 `fire: 'escape'` 把按键指向独立事件，而不是让它继续派发 `tool.deactivate`：
+    // 后者是**代码里**表示"收起当前工具"的事件（color-panel / settings-panel /
+    // surface-panel / measure-tool / orient-tool 都会 fire 它），若把"取消选中"挂在它上面，
+    // 这些面板一关闭就会顺手清掉用户的选区。绑定 id 保持 `tool.deactivate` 不变，
+    // 所以快捷键说明弹窗与「自定义操控」面板里的条目、以及已持久化的改绑都不受影响。
+    'tool.deactivate': { keys: ['Escape'], fire: 'escape' },
     'tool.toggleCoordSpace': { keys: ['c'], shift: 'required' },
 
     // Other
@@ -116,6 +123,7 @@ class ShortcutManager {
             const binding = this.bindings[id];
             shortcuts.register({
                 event: id,
+                fire: binding.fire,
                 keys: binding.keys,
                 codes: binding.codes,
                 ctrl: binding.ctrl,
@@ -154,6 +162,7 @@ class ShortcutManager {
         if (this.shortcutsInst) {
             const entry = this.shortcutsInst.shortcuts.find(s => s.event === id);
             if (entry) {
+                entry.fire = next.fire;
                 entry.keys = next.keys;
                 entry.codes = next.codes;
                 entry.ctrl = next.ctrl;
@@ -180,6 +189,7 @@ class ShortcutManager {
             for (const entry of this.shortcutsInst.shortcuts) {
                 const def = entry.event ? this.bindings[entry.event] : undefined;
                 if (!def || !entry.event) continue;
+                entry.fire = def.fire;
                 entry.keys = def.keys;
                 entry.codes = def.codes;
                 entry.ctrl = def.ctrl;

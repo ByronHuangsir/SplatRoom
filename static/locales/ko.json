@@ -17,7 +17,7 @@
   "menu.edit.separate": "분리",
   "menu.select": "선택",
   "menu.select.all": "모두",
-  "menu.select.none": "없음",
+  "menu.select.none": "선택 해제",
   "menu.select.invert": "반전",
   "menu.select.lock": "선택 잠금",
   "menu.select.unlock": "모두 잠금 해제",

@@ -20,6 +20,18 @@ interface ShortcutBinding {
     held?: boolean;
     repeat?: boolean;       // whether to fire on keyboard repeat events (for non-held shortcuts)
     capture?: boolean;      // whether to use capture phase for the event listener
+    /**
+     * 实际派发的事件名（默认 = 注册时的 `event`，也就是绑定 id）。
+     *
+     * 只有 Esc 用它：`tool.deactivate` 这个 id 同时是**代码里表示"收起当前工具"的事件**
+     * （color-panel / settings-panel / surface-panel / measure-tool / orient-tool 都会
+     * `events.fire('tool.deactivate')`），而键盘上的 Esc 现在是**两级语义**
+     * （有工具→停用工具；没有工具→取消选中）。把后一半挂到 `tool.deactivate` 上，
+     * 那些面板一关就会顺手清掉用户的选区，所以 Esc 改派发独立的 `escape` 事件
+     * （见 shortcut-manager.ts 的绑定与 editor.ts 的处理）。
+     * 用独立字段而不是换 id，是为了不动快捷键自定义面板/说明弹窗里已有的条目与持久化键。
+     */
+    fire?: string;
 }
 
 /**
@@ -30,7 +42,6 @@ interface ShortcutOptions extends ShortcutBinding {
     event?: string;
     func?: (down?: boolean) => void;
 }
-
 /**
  * Check if a modifier key state matches the requirement.
  */
@@ -87,12 +98,15 @@ class Shortcuts {
                         if (!down || (e.repeat && !options.repeat)) return;
                     }
 
-                    if (options.event) {
+                    // `fire` 覆盖派发的事件名（Esc → 'escape'，见 ShortcutBinding.fire），
+                    // `event` 仍然是**绑定 id**（ShortcutManager 靠它做查找/重置）。
+                    const fireEvent = options.fire ?? options.event;
+                    if (fireEvent) {
                         // Only pass 'down' state for held shortcuts
                         if (options.held) {
-                            events.fire(options.event, down);
+                            events.fire(fireEvent, down);
                         } else {
-                            events.fire(options.event);
+                            events.fire(fireEvent);
                         }
                     } else {
                         options.func(down);
