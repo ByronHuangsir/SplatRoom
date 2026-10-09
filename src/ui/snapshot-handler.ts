@@ -208,33 +208,42 @@ const saveSnapshot = async (dataUrl: string, defaultName: string) => {
 /**
  * Register snapshot events on the given events bus.
  *
- * @param forceRender - Optional callback to trigger a forced render. When provided,
- * snapshot capture will set forceRender, then capture the canvas synchronously
- * in the next 'postrender' event handler — while the WebGL drawing buffer is
- * still valid (before the browser composites and clears it). Without this,
- * canvas.toDataURL() returns a black image because PlayCanvas uses
- * preserveDrawingBuffer: false by default.
+ * @param forceRender - Optional callback to trigger a forced render.
+ * @param isWebGPU - Optional probe for the graphics backend. **抓取时机两条通路相反**（见
+ * renderThenCapture 里那段说明），WebGPU 必须等帧真正 present 之后再抓。
  */
-const registerSnapshotEvents = (events: Events, getCanvas: () => HTMLCanvasElement, getBtn?: () => HTMLElement | null, forceRender?: () => void) => {
+const registerSnapshotEvents = (events: Events, getCanvas: () => HTMLCanvasElement, getBtn?: () => HTMLElement | null, forceRender?: () => void, isWebGPU?: () => boolean) => {
     const menu = new SnapshotMenu(events, getBtn ?? (() => null));
 
     events.on('snapshot.showMenu', () => menu.toggle());
 
     /**
-     * Force a render, then execute captureFn synchronously in the postrender
-     * handler while the drawing buffer is still valid.
+     * Force a render, then capture at the moment that backend's canvas is readable.
+     *
+     * ⚠️ 2026-10-09：两条通路的**抓取时机是相反的**，这也是"快照全黑"的根因。
+     *   · **WebGL**：引擎用 `preserveDrawingBuffer: false`，帧一过绘制缓冲就被清 ⇒ 必须在
+     *     `postrender` 里**同步**抓（原来的写法，对 WebGL 是对的）。
+     *   · **WebGPU**：`postrender` 触发时这一帧**还没被 present**（swap chain 在帧末才写入
+     *     canvas），此刻 `canvas.toDataURL()` 读到的是全黑 —— 实测 `meanLum = 0 / maxLum = 0`，
+     *     而隔一帧再抓是 `meanLum = 128`。所以 WebGPU 上要在**帧呈现之后**抓：连续两个 rAF
+     *     （第一个让 app 渲染并呈现，第二个去读）。
+     *   探针：`_tmp/probe-snapshot.cjs`（两条通路各测一遍，改前 WebGPU 全黑、WebGL 正常）。
      */
     const renderThenCapture = (captureFn: () => void) => {
-        if (forceRender) {
-            forceRender();
-            const h = events.on('postrender', () => {
-                h.off();
-                captureFn();
-            });
-        } else {
-            // Fallback: capture immediately (may be black if buffer was cleared)
+        if (!forceRender) {
+            // Fallback: capture immediately
             captureFn();
+            return;
         }
+        forceRender();
+        if (isWebGPU?.()) {
+            requestAnimationFrame(() => requestAnimationFrame(captureFn));
+            return;
+        }
+        const h = events.on('postrender', () => {
+            h.off();
+            captureFn();
+        });
     };
 
     events.on('snapshot.capture', (mode: 'full' | 'region') => {
@@ -422,10 +431,25 @@ const regionCapture = (canvas: HTMLCanvasElement, events: Events, renderThenCapt
     sel.addEventListener('dblclick', () => {
         if (selActive) doCapture();
     });
-    window.addEventListener('keydown', (ke) => {
-        if (ke.key === 'Enter' && selActive) doCapture();
-        if (ke.key === 'Escape') cleanup();
+    // ⚠️ 2026-10-09 排查"快照全黑"时发现的第二个 bug：这个绿底 ✓ 按钮**被创建、被定位、被显示，
+    // 却从来没接过任何处理器** —— 点它完全没反应（用户只能靠双击选框或按 Enter 才能出图）。
+    confirmBtn.addEventListener('click', () => {
+        if (selActive) doCapture();
     });
+    // ⚠️ 2026-10-09：监听放在**捕获阶段**并吃掉事件。原来挂在 window 冒泡阶段、
+    // 又不 stopPropagation，而 Shortcuts（document 冒泡）会先跑：`track.addKey` 绑定的是 Enter，
+    // 于是按 Enter 被"时间轴加关键帧"抢走、区域快照永远确认不了（实测：双击/✓ 能出图，Enter 不能）。
+    // 选择框开着时它是**模态**的，Enter/Escape 理应只归它。
+    window.addEventListener('keydown', (ke) => {
+        if (ke.key === 'Enter' && selActive) {
+            ke.stopPropagation();
+            ke.preventDefault();
+            doCapture();
+        } else if (ke.key === 'Escape') {
+            ke.stopPropagation();
+            cleanup();
+        }
+    }, true);
 
     // Shared pointer-down handler.  Attached to overlay, sel and all handles
     // because sel/handles sit above overlay in z-index and are DOM siblings

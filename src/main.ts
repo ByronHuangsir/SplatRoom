@@ -186,7 +186,10 @@ const main = async () => {
     registerSnapshotEvents(events, () => editorUI.canvas, () => document.getElementById('right-toolbar-snapshot'),
         () => {
             const s = getScene(); if (s) s.forceRender = true;
-        });
+        },
+        // 抓取时机按后端分叉：WebGPU 必须等帧 present 之后再抓，WebGL 必须在 postrender 里同步抓
+        // （见 src/ui/snapshot-handler.ts 的 renderThenCapture）。
+        () => !!getScene()?.graphicsDevice.isWebGPU);
 
     // initialize shortcuts
     const shortcutManager = new ShortcutManager(events);
