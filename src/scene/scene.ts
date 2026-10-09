@@ -1223,7 +1223,20 @@ class Scene {
         if (!this._unifiedMaterialEnabled) {
             return;
         }
+        const gsplat = (this.app.scene as any)?.gsplat;
         if (this.lockedRenderMode) {
+            // 导出/360/关键帧/旋转台（lockedRenderMode）期：**主动写导出基线**，而不是"不碰"。
+            //
+            // 为什么（2026-10-09 实测，`_tmp/probe-frozen-culling-impact.cjs`）：原来这里只记账、
+            // 不写引擎，于是引擎保留"导出开始那一刻"的值 —— 静止观察档是 **1**（放宽值），
+            // 与导出该用的引擎默认 **2** 不一致。实测这份不一致本身**看不出差别**
+            // （1920x1200、776k 扫描件：1 vs 2 改了 **0.00%** 的像素；要 4 才 1.07%、8 才 6.04%），
+            // 所以它不是画面问题；改成一并写下去是为了让**记账值与引擎值一致** ——
+            // 否则解锁后若"想要的值"恰好也是 2（相机在动），下面的幂等早退会吃掉那次写入，
+            // 引擎一直停在 1，直到状态再变一次才纠正。
+            if (gsplat && gsplat.minPixelSize !== Scene.MIN_PIXEL_SIZE_ENGINE_DEFAULT) {
+                gsplat.minPixelSize = Scene.MIN_PIXEL_SIZE_ENGINE_DEFAULT;
+            }
             this._appliedMinPixelSize = Scene.MIN_PIXEL_SIZE_ENGINE_DEFAULT;
             return;
         }
@@ -1231,7 +1244,6 @@ class Scene {
             return;
         }
         this._appliedMinPixelSize = value;
-        const gsplat = (this.app.scene as any)?.gsplat;
         if (gsplat) {
             gsplat.minPixelSize = value;
         }
@@ -1241,9 +1253,27 @@ class Scene {
         if (!this._unifiedMaterialEnabled) {
             return;
         }
+        const gsplat = (this.app.scene as any)?.gsplat;
         if (this.lockedRenderMode) {
-            // 记账与 applyRenderScale 同一套约定：锁定期按"未施加"记账（不触发强制出帧），
-            // 并记住"这次是跳过的"—— 解锁后第一帧把当前值重新施加一遍
+            // 导出/360/关键帧/旋转台（lockedRenderMode）期：**主动把引擎值写回基线**，而不是"不碰"。
+            //
+            // 为什么必须写（2026-10-09 实测，`_tmp/probe-frozen-culling-impact.cjs`）：
+            // 运动降级会把这个阈值从基线 3 每 50 ms ×2 往上抬，档位上限高达 800/1500/4000；
+            // 只记账不写引擎 ⇒ 若**导出开始那一刻相机还在动**（指针按在画布上，或位姿在
+            // `settleMs = 200 ms` 内变过 —— 视口开着「自动旋转」时位姿每帧都在变，恒真），
+            // 抬高值会被冻进**整段导出**：被判掉的是淡/暗高斯，画面因此变薄、发透，
+            // 正是导出视频丢淡 splat 的那个症状。实测同一帧 1920x1200（相对 mc=3）：
+            //   mc=27   → 12.16% 像素变、平均 |ΔRGB| 5.7
+            //   mc=300  → 21.28%、15.1
+            //   mc=1500 → 29.27%、27.7
+            //   mc=4000 → 32.08%、36.6（模型占屏率几乎不变、模型区平均亮度反而升高
+            //            —— 被剔掉的是"薄处"的暗高斯）
+            // 走菜单+对话框的路径通常早已回基线（松手到点确定远超 200 ms）⇒ 平时良性，
+            // 但"导出结果不该取决于按下导出那一刻相机在不在动"，所以这里显式写回。
+            // 记账仍按"锁定期跳过"记（`_minContributionSkippedForLock`），解锁后第一帧再施加一次。
+            if (gsplat && gsplat.minContribution !== this.motionQuality.contributionBase) {
+                gsplat.minContribution = this.motionQuality.contributionBase;
+            }
             this._minContributionSkippedForLock = true;
             this._appliedMinContribution = this.motionQuality.contributionBase;
             return;
@@ -1256,7 +1286,6 @@ class Scene {
             return;
         }
         this._appliedMinContribution = value;
-        const gsplat = (this.app.scene as any)?.gsplat;
         if (gsplat) {
             gsplat.minContribution = value;
         }
