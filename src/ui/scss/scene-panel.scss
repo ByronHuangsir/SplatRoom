@@ -1,9 +1,23 @@
 @use 'colors.scss' as *;
 
+// 左侧面板：宽度 320 -> 272（2026-10-09）。320 宽时它会盖住约 1/6 的视野；收到 272
+// （-15%）后实测内部控件仍全部完整：没有任何子元素越过父元素内容盒（"会被裁掉"的真判据），
+// 可见输入框最窄 39px / 中位 87px（见 docs/左侧面板收窄与折叠-2026-10-09.md）。
+//
+// max-height + overflow-y：这是"永远不出屏"的硬保证。虽然展开互斥已经把最高的组合
+// （摄像机 490 + 去浮云 537 + 地面水域 272 = 1299px）拆开了，但在小窗口（如 768 高）上
+// 单项展开也可能超出，所以留一道兜底：装不下就自己滚，而不是把底部内容推到屏幕外。
+// 下界取"状态栏上沿"：状态栏固定 32px（`#status-bar`），再留 8px 间距
+// （102 + 32 + 8 = 142）。底部工具条是**居中浮层**（left:50%，1920 下左沿 557），
+// 面板右沿只有 296 ⇒ 不重叠。
 #scene-panel {
     top: 102px;
     left: 24px;
-    width: 320px;
+    width: 272px;
+    max-height: calc(100vh - 142px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .collapsed #scene-panel {
@@ -19,7 +33,19 @@
     }
 }
 
+// 折叠三角（场景管理器 / 变换两节，样式与摄像机等面板一致）
+.scene-panel-collapse-arrow,
+.transform-panel-collapse-arrow {
+    font-size: 10px;
+    color: $text-secondary;
+    margin-right: 2px;
+    width: 14px;
+    text-align: center;
+    flex-shrink: 0;
+}
+
 .splat-list-container {
-    max-height: 300px;
+    // 矮窗口下按视口收一点，别让"模型列表"一个人把面板吃掉（原本固定 300px）
+    max-height: min(300px, 34vh);
     overflow: auto;
 }

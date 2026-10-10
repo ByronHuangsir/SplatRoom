@@ -790,12 +790,24 @@ class CameraPanel extends Container {
         } else {
             this._contentContainer.hidden = false;
             this._collapseArrow.text = '\u25BC';   // ▼  expanded
+            // 展开时通知 ScenePanel：左侧栏这几个高面板（摄像机 490px / 去浮云 537px /
+            // 地面水域 272px）同时只开一个，否则总高 1299px 会把面板顶出屏幕。
+            this._camEvents.fire('leftpanel.expanded', 'camera');
         }
     }
 
     /** 强制折叠（供其他面板展开时调用，如地面/水域面板）。 */
     collapse() {
         if (!this._collapsed) this._toggleCollapse();
+    }
+
+    /** 展开（供左侧栏手风琴调用；已展开时是空操作）。 */
+    expand() {
+        if (this._collapsed) this._toggleCollapse();
+    }
+
+    get collapsed() {
+        return this._collapsed;
     }
 }
 

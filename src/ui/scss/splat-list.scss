@@ -39,6 +39,13 @@
         .splat-item-text {
             flex-grow: 1;
             flex-shrink: 1;
+            // 面板收窄后长文件名会被裁掉半截，而且原本**看不出被裁**（实测 320 宽时就已
+            // 超出 52px）。给省略号；`min-width: 0` 是必需的 —— flex 项默认 min-width:auto
+            // 会让省略号不生效。
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
 
             .visible & {
                 &:hover:not(.selected) {

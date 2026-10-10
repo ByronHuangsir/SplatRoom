@@ -38,6 +38,15 @@ class ScenePanel extends Container {
         const sceneHeader = new Container({
             class: 'panel-header'
         });
+        sceneHeader.dom.style.cursor = 'pointer';
+
+        // ---- 折叠三角（"场景管理器"整节 = 标题栏 + 模型列表）----
+        // 为什么需要：模型列表最长 300px，加上变换 178px 与摄像机 519px / 去浮云 566px，
+        // 全展开时总高约 1300px，会把面板顶出屏幕（1920x1009 实测 bottom 超 490px）。
+        const sceneCollapseArrow = new Label({
+            class: 'scene-panel-collapse-arrow',
+            text: '\u25BC'
+        });
 
         const sceneIcon = new Label({
             text: '\uE344',
@@ -119,6 +128,7 @@ class ScenePanel extends Container {
         });
         sceneNew.dom.appendChild(createSvg(sceneNewSvg));
 
+        sceneHeader.append(sceneCollapseArrow);
         sceneHeader.append(sceneIcon);
         sceneHeader.append(sceneLabel);
         sceneHeader.append(soloToggle);
@@ -148,8 +158,29 @@ class ScenePanel extends Container {
         });
         splatListContainer.append(splatList);
 
+        // ---- 「场景管理器」整节折叠（标题栏 + 模型列表）----
+        // 标题栏右侧那 5 个按钮是独立动作，点它们不该连带折叠整节（`closest` 判断来源）。
+        let sceneCollapsed = false;
+        const setSceneCollapsed = (collapsed: boolean) => {
+            sceneCollapsed = collapsed;
+            splatListContainer.hidden = collapsed;
+            sceneCollapseArrow.text = collapsed ? '\u25B6' : '\u25BC';
+        };
+        sceneHeader.dom.addEventListener('click', (e: MouseEvent) => {
+            if ((e.target as HTMLElement)?.closest?.('.panel-header-button')) {
+                return;
+            }
+            setSceneCollapsed(!sceneCollapsed);
+        });
+
         const transformHeader = new Container({
             class: 'panel-header'
+        });
+        transformHeader.dom.style.cursor = 'pointer';
+
+        const transformCollapseArrow = new Label({
+            class: 'transform-panel-collapse-arrow',
+            text: '\u25BC'
         });
 
         const transformIcon = new Label({
@@ -162,22 +193,39 @@ class ScenePanel extends Container {
         });
         i18n.bindText(transformLabel, 'panel.scene.transform');
 
+        transformHeader.append(transformCollapseArrow);
         transformHeader.append(transformIcon);
         transformHeader.append(transformLabel);
+
+        const transformPanel = new Transform(events);
+
+        // ---- 「变换」整节折叠 ----
+        let transformCollapsed = false;
+        const setTransformCollapsed = (collapsed: boolean) => {
+            transformCollapsed = collapsed;
+            // `#transform` 的 scss 用 `:not(.pcui-hidden)` 写 display:flex，
+            // 否则 id 选择器会盖过 pcui 的 `.pcui-element.pcui-hidden{display:none}`。
+            transformPanel.hidden = collapsed;
+            transformCollapseArrow.text = collapsed ? '\u25B6' : '\u25BC';
+        };
+        transformHeader.dom.addEventListener('click', () => {
+            setTransformCollapsed(!transformCollapsed);
+        });
 
         this.append(sceneHeader);
         this.append(splatListContainer);
         this.append(transformHeader);
-        this.append(new Transform(events));
+        this.append(transformPanel);
         this.append(new Element({
             class: 'panel-section-divider',
             height: 8
         }));
         const cameraPanel = new CameraPanel(events);
         const floaterPanel = new FloaterPanel(events);
+        const groundwaterPanel = new GroundWaterPanel(events);
         this.append(cameraPanel);
         this.append(floaterPanel);
-        this.append(new GroundWaterPanel(events));
+        this.append(groundwaterPanel);
         this.append(new Element({
             class: 'panel-header',
             height: 4
@@ -189,10 +237,22 @@ class ScenePanel extends Container {
             height: 20
         }));
 
-        // 地面/水域面板展开时折叠摄像机与去浮云面板（避免左侧栏过高）
-        events.on('groundwater.expanded', () => {
-            cameraPanel.collapse();
-            floaterPanel.collapse();
+        // ---- 展开互斥（手风琴）----
+        // 实测展开高度：摄像机 490px、去浮云 537px、地面水域 272px（1920x1009 视口）。
+        // 三个同时展开 ⇒ 面板总高约 1299px，bottom 超出屏幕 490px（用户报告的现象）。
+        // 约定：这三个"高面板"同时只开一个；「场景管理器」与「变换」是常驻内容、各自独立折叠
+        // （它们是搭配用的：先选模型再变换），由 `#scene-panel` 的 max-height + 滚动兜底。
+        const tallPanels: Record<string, { collapse: () => void }> = {
+            camera: cameraPanel,
+            floater: floaterPanel,
+            groundwater: groundwaterPanel
+        };
+        events.on('leftpanel.expanded', (id: string) => {
+            for (const key of Object.keys(tallPanels)) {
+                if (key !== id) {
+                    tallPanels[key].collapse();
+                }
+            }
         });
     }
 }

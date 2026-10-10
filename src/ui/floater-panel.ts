@@ -550,12 +550,23 @@ class FloaterPanel extends Container {
         } else {
             this._contentContainer.hidden = false;
             this._collapseArrow.text = '\u25BC';
+            // 展开时通知 ScenePanel：左侧栏这几个高面板同时只开一个（手风琴）
+            this._fltEvents.fire('leftpanel.expanded', 'floater');
         }
     }
 
     /** 强制折叠（供其他面板展开时调用，如地面/水域面板）。 */
     collapse() {
         if (!this._collapsed) this._toggleCollapse();
+    }
+
+    /** 展开（供左侧栏手风琴调用；已展开时是空操作）。 */
+    expand() {
+        if (this._collapsed) this._toggleCollapse();
+    }
+
+    get collapsed() {
+        return this._collapsed;
     }
 }
 

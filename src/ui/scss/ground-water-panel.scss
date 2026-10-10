@@ -50,12 +50,20 @@
         transition: width 0.1s linear;
     }
 
+    // `flex: 1 1 0` + `min-width: 0` 是防御性写法：flex 项默认 `min-width: auto`（下限 = 内容宽度），
+    // 两个按钮 + 6px gap 一旦超过行宽就会整行溢出。实测当前文案（地面 / 水域）下行宽 260、
+    // 两个按钮各 115 + gap 6 = 236，**并没有溢出** —— 早前看到的"恒定 +6px"是
+    // `scrollWidth` 对 content-box + 右内边距的记账方式造成的假象（见
+    // docs/左侧面板收窄与折叠-2026-10-09.md §2），不是真溢出。这里只是把下限去掉，
+    // 免得以后换更长的文案或再收窄面板时真的撑破。
     .groundwater-panel-row {
         display: flex;
         gap: 6px;
+        min-width: 0;
 
         .groundwater-panel-btn {
-            flex: 1;
+            flex: 1 1 0;
+            min-width: 0;
             padding: 4px 0;
             border: 1px solid rgba(255, 255, 255, 0.18);
             border-radius: 4px;

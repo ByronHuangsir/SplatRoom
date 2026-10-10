@@ -192,9 +192,25 @@ class GroundWaterPanel extends Container {
         } else {
             this._contentContainer.hidden = false;
             this._collapseArrow.text = '\u25BC';
-            // 展开时折叠摄像机与去浮云面板（ScenePanel 处理）
+            // 展开时通知 ScenePanel：左侧栏的这几个高面板"同时只开一个"（手风琴）。
+            // `groundwater.expanded` 是历史事件名，保留；`leftpanel.expanded` 是通用那条。
             this.events.fire('groundwater.expanded');
+            this.events.fire('leftpanel.expanded', 'groundwater');
         }
+    }
+
+    /** 展开（供左侧栏手风琴调用；已展开时是空操作）。 */
+    expand() {
+        if (this._collapsed) this._toggleCollapse();
+    }
+
+    /** 折叠（供左侧栏手风琴调用；已折叠时是空操作）。 */
+    collapse() {
+        if (!this._collapsed) this._toggleCollapse();
+    }
+
+    get collapsed() {
+        return this._collapsed;
     }
 }
 

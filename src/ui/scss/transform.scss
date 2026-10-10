@@ -1,9 +1,15 @@
 @use 'colors.scss' as *;
 
-#transform {
+// ⚠️ `:not(.pcui-hidden)`：pcui 的隐藏规则是 `.pcui-element.pcui-hidden { display: none }`
+// （两个 class = 特异性 0,2,0），而 `#transform { display: flex }`（id = 1,0,0）**会赢** ——
+// 直接写 display:flex 的话 `transformPanel.hidden = true` 不生效（折叠按钮会点不动）。
+// floater-panel.scss 里"不用 display:flex（避免覆盖 PCUI hidden）"记的就是同一个坑。
+#transform:not(.pcui-hidden) {
     display: flex;
     flex-direction: column;
+}
 
+#transform {
     background-color: $bcg-primary;
 
     padding: 6px;
