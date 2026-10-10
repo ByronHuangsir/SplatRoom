@@ -85,6 +85,24 @@ class GpuFrameTiming {
      */
     settledSpanPeak: number | null = null;
 
+    /**
+     * Peak GPU span over the recent **moving** frames (same window as `settledSpanPeak`).
+     *
+     * 为什么需要它（2026-10-09，用户报"飞行模式右键拖拽有顿挫感、似乎掉帧"）：
+     * 交互期降级的"要不要降"原本只看 `settledSpanPeak` —— 而**静止帧恰好是最便宜的那种帧**：
+     * 补丁 7 之后相机不动时投影器与排序整段复用，静止帧根本不付排序/投影的钱。
+     * 实测同一份 4M 模型：静止 3.0ms、运动 5.7ms（1.9 倍），重模型上差距更大。
+     * 于是"静止帧 45ms（看着还行）但运动帧 90ms（拖拽一顿一顿）"这种场景**永远不会降级**：
+     * 用一个探针把运动帧固定报成 60ms（预算 33ms 的 1.8 倍）而静止帧仍为 1.6ms，
+     * 实测 `autoEngaged=false / engaged=false / level=[0]` —— 控制器知道超预算却一动不动。
+     * 用户感到顿挫的正是**运动帧**，所以判据必须也看运动帧。
+     *
+     * 取"最近窗口内的峰值"而不是最后一帧，理由与 settledSpanPeak 完全对称：
+     * 单帧会被噪声带偏，峰值回答的是"这个场景的运动帧能不能很贵"，且会随快帧自然衰减
+     * （窗口走完就丢掉，不会永久黏住）。
+     */
+    movingSpanPeak: number | null = null;
+
     /** how many recent settled samples the peak is taken over */
     settledPeakWindow = 30;
 
@@ -100,6 +118,7 @@ class GpuFrameTiming {
     private readonly _samples: GpuFrameSample[] = [];
     private readonly _modes = new Map<number, boolean>();
     private readonly _settledRecent: number[] = [];
+    private readonly _movingRecent: number[] = [];
     private _reports = 0;
     private _nullReports = 0;
     private _rejectedReports = 0;
@@ -202,6 +221,11 @@ class GpuFrameTiming {
         const moving = !!mode;
         if (moving) {
             this.lastMovingGpuMs = gpuMs;
+            this._movingRecent.push(gpuMs);
+            if (this._movingRecent.length > this.settledPeakWindow) {
+                this._movingRecent.shift();
+            }
+            this.movingSpanPeak = this._movingRecent.length ? Math.max(...this._movingRecent) : null;
         } else {
             this.lastSettledGpuMs = gpuMs;
             this._settledRecent.push(gpuMs);
@@ -258,7 +282,9 @@ class GpuFrameTiming {
         this._samples.length = 0;
         this._modes.clear();
         this._settledRecent.length = 0;
+        this._movingRecent.length = 0;
         this.settledSpanPeak = null;
+        this.movingSpanPeak = null;
         this.lastSettledGpuMs = null;
         this.lastMovingGpuMs = null;
         this._reports = 0;

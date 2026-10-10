@@ -245,6 +245,75 @@ const canvasCoverage = async (page) => {
         });
         await sleep(400);
 
+        // ---- 判据必须看运动帧，不能只看静止帧（2026-10-09 用户报"飞行模式右键拖拽顿挫"）----
+        //
+        // 这条钉的是**接线**：`scene.ts` 必须把 `gpuFrameTiming.movingSpanPeak` 交给
+        // `motionQuality.update()`，否则"静止帧便宜、运动帧超预算"这种组合永远不会降级。
+        // 复现方式：`forceMovingGpuMs` 把运动帧报成 60ms（预算 33ms 的 1.8 倍），
+        // 而**真实的**静止帧保持在这个模型自己的水平（本模型约 1.5ms，远低于 60ms 闸门）。
+        // 修复前实测 `autoEngaged=false / engaged=false / override=null`（控制器明知超预算却不动），
+        // 修复后应当武装并真的把渲染目标降下来。
+        await page.evaluate(() => {
+            const mq = window.scene.motionQuality;
+            mq.enabled = true;
+            mq.forceEngaged = null;          // let the REAL verdict decide
+            mq.contributionCeiling = 3;      // isolate the resolution ladder
+            mq.forceMovingGpuMs = 60;        // 1.8x budgetMs, and well under engageGpuMs (60)
+            mq.reset();
+        });
+        await sleep(1200);
+        // 没有 GPU timestamp query 的后端（实测 headless WebGL2）上，判据的"样本分支"按设计不生效，
+        // 会退回 `numSplats >= minSplatsWithoutTiming` 这条兜底 —— 那才是这里该断言的东西，
+        // 而不是把"没有样本"当成判据失效（同 verify-sort-cadence 对 unified-only 段的处理约定）。
+        const timingSupported = await page.evaluate(() => window.scene.gpuFrameTiming.supported);
+        const settledGate = await state();
+
+        const spinGate = rotate(1600);
+        await sleep(700);
+        const movingGate = await state();
+        await spinGate;
+
+        if (timingSupported) {
+            check('moving-frame gate: settled frames alone do not arm it (the real settled span is cheap)',
+                settledGate.engaged === false && settledGate.engineMinContribution === 3,
+                `settledPeak=${await page.evaluate(() => window.scene.gpuFrameTiming.settledSpanPeak)} ` +
+                `engageGpuMs=${await page.evaluate(() => window.scene.motionQuality.engageGpuMs)} engaged=${settledGate.engaged}`);
+
+            check('moving-frame gate: an over-budget MOVING frame arms degradation even when the settled frame is cheap',
+                movingGate.moving === true && movingGate.engaged === true && movingGate.override !== null &&
+                parseInt(movingGate.override, 10) < parseInt(movingGate.fullTarget, 10),
+                `moving=${movingGate.moving} engaged=${movingGate.engaged} override=${movingGate.override} full=${movingGate.fullTarget} ` +
+                `(moving reported ${await page.evaluate(() => window.scene.motionQuality.forceMovingGpuMs)}ms vs budget ` +
+                `${await page.evaluate(() => window.scene.motionQuality.budgetMs)}ms)`);
+
+            await sleep(900);
+            const gateRestored = await state();
+            check('moving-frame gate: settling still restores full resolution exactly',
+                gateRestored.moving === false && gateRestored.override === null &&
+                gateRestored.mainTarget === gateRestored.fullTarget,
+                `override=${gateRestored.override} target=${gateRestored.mainTarget} full=${gateRestored.fullTarget}`);
+        } else {
+            const numSplats = await page.evaluate(() => window.scene.getElementsByType('splat')[0]?.asset?.resource?.numSplats ?? null);
+            const minSplats = await page.evaluate(() => window.scene.motionQuality.minSplatsWithoutTiming);
+            const naChecks = {
+                na: true,
+                name: 'moving-frame gate: N/A without GPU timestamp queries — the splat-count fallback applies instead',
+                detail: `GpuFrameTiming.supported = false ⇒ neither a settled nor a moving GPU span exists, so the gate's ` +
+                    `sample branch is inactive by design; engagement falls back to numSplats(${numSplats}) >= ${minSplats} ` +
+                    `⇒ autoEngaged=${movingGate.engaged === false ? 'false (correct for this small model)' : 'true'}. ` +
+                    `The sample-based gate itself is covered on the WebGPU run.`,
+                pass: movingGate.engaged === false
+            };
+            check(naChecks.name, naChecks.pass, naChecks.detail);
+            checks[checks.length - 1].na = true;
+        }
+
+        await page.evaluate(() => {
+            window.scene.motionQuality.forceMovingGpuMs = null;
+            window.scene.motionQuality.reset();
+        });
+        await sleep(500);
+
         // ---- sorter gate + settle-time clean frame ----
         // The degradation must not disturb the P0-2 gate, and the frame that settles must issue a final
         // sort so the resting image uses the final pose.

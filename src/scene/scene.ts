@@ -1513,7 +1513,11 @@ class Scene {
             // （实测 0.075 ms），拿最后一帧当依据会在用户一停手就解除武装
             this.gpuFrameTiming.settledSpanPeak,
             this.gpuFrameTiming.lastMovingGpuMs,
-            performance.now()
+            performance.now(),
+            // 运动帧峰值：判"要不要降级"也必须看运动帧 —— 静止帧在补丁 7 之后不付排序/投影的钱，
+            // 只按它判会漏掉"静止看着还行、一拖就掉帧"（用户报的飞行模式顿挫）。
+            // 详见 src/core/motion-quality.ts 的 update() 与 src/core/gpu-frame-timing.ts。
+            this.gpuFrameTiming.movingSpanPeak
         );
         if (qualityChanged) {
             this.applyRenderScale(this.motionQuality.renderScale);

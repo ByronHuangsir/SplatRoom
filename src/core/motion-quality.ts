@@ -63,6 +63,16 @@ class MotionQuality {
     budgetMs = 33;
 
     /**
+     * "要不要降级"里那条**运动帧**判据的倍数：运动帧峰值 > `budgetMs * movingEngageFactor`
+     * 就武装降级（`_autoEngaged = true`），即使静止帧很便宜。
+     *
+     * 取 1.15（≈ 38ms / 26fps）：比杠杆的 1.05 步进线高一点，这样"因为运动帧超预算而武装"
+     * 之后，杠杆确实能把帧时间压回预算内（否则会出现"武装了但每一步都判定富余"的空转）。
+     * 见 `update()` 里关于"为什么必须看运动帧"的说明。
+     */
+    movingEngageFactor = 1.15;
+
+    /**
      * Minimum interval between two level changes (ms). Deliberately far slower than upstream's 50 ms:
      * our lever reallocates the render targets, so changing it is not free — the first version of
      * this file reused upstream's 50 ms, which would have re-allocated up to 20×/s mid-drag.
@@ -112,7 +122,6 @@ class MotionQuality {
 
     /** 超预算时每步的乘数（几何步进，见上面的量纲说明）。 */
     contributionUpFactor = 2;
-
     /** 富余时每步的除数（放松比收紧慢半档，避免在预算线附近震荡）。 */
     contributionDownFactor = 1.4;
 
@@ -232,6 +241,9 @@ class MotionQuality {
      * @param settledGpuMs - GPU span of the most recent *settled* frame (null when unknown).
      * @param movingGpuMs - GPU span of the most recent *moving* frame (null when unknown).
      * @param now - `performance.now()`.
+     * @param movingPeakGpuMs - peak GPU span over recent *moving* frames
+     *   (`GpuFrameTiming.movingSpanPeak`); only used for the engage verdict. Defaults to
+     *   `movingGpuMs` so existing callers/tests keep their behaviour.
      * @returns true when the applied quality changed on this frame.
      */
     update(
@@ -240,15 +252,32 @@ class MotionQuality {
         gpuSupported: boolean,
         settledGpuMs: number | null,
         movingGpuMs: number | null,
-        now: number
+        now: number,
+        movingPeakGpuMs: number | null = null
     ): boolean {
+        // `forceMovingGpuMs` 是排障/套件钩子，语义就是"把运动帧当成这么贵" ⇒ 判据也认它，
+        // 否则在小模型上没法确定性地验证这条判据（实测过：只喂杠杆不喂判据，钩子对判据无效）。
+        const movingPeak = this.forceMovingGpuMs ?? movingPeakGpuMs ?? movingGpuMs;
         if (this.forceEngaged !== null) {
             this._autoEngaged = this.forceEngaged;
         } else if (gpuSupported) {
-            // remember the last verdict: a settled frame is the only fair sample of what the user
-            // would look at, and it is also the frame that pays for sorting
-            if (settledGpuMs !== null) {
-                this._autoEngaged = settledGpuMs > this.engageGpuMs;
+            // 要不要降级 = "用户会看到的那种帧贵不贵"。这里**必须同时看运动帧**：
+            //
+            // 原来只看静止帧（`settledGpuMs > engageGpuMs`），理由是"静止帧也会付排序的钱"。
+            // 补丁 7 之后这个前提不再成立 —— 相机不动时投影器与排序整段复用，静止帧恰恰是
+            // 最便宜的那种帧（实测同一份 4M 模型：静止 3.0ms vs 运动 5.7ms，1.9 倍）。
+            // 于是"静止 45ms（看着还行，闸门 60ms 不触发）+ 运动 90ms（拖拽一顿一顿）"这种
+            // 场景**永远不会降级**。用一个探针把运动帧固定报成 60ms（预算 33ms 的 1.8 倍）、
+            // 静止帧仍是 1.6ms，实测 `autoEngaged=false / engaged=false / level=[0] / target=[1280]`
+            // —— 控制器明知超预算却一动不动。用户报的"飞行模式右键拖拽有顿挫感、似乎掉帧"
+            // 正是这一类：交互时掉帧，而唯一能救它的机制从来没被叫醒。
+            //
+            // 阈值取预算的 `movingEngageFactor` 倍（略高于杠杆的 1.05 步进线），
+            // 这样"因为运动帧超预算而降级"这件事本身能真的把帧时间压回预算内。
+            const settledOver = settledGpuMs !== null && settledGpuMs > this.engageGpuMs;
+            const movingOver = movingPeak !== null && movingPeak > this.budgetMs * this.movingEngageFactor;
+            if (settledGpuMs !== null || movingPeak !== null) {
+                this._autoEngaged = settledOver || movingOver;
             }
         } else {
             this._autoEngaged = numSplats >= this.minSplatsWithoutTiming;

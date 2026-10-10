@@ -30,6 +30,67 @@ const make = (overrides: Partial<MotionQuality> = {}) => {
         `autoEngaged=${q.autoEngaged} engaged=${q.engaged} changed=${changed}`);
 }
 
+// 1b. ⚠️ 2026-10-09 补充：判据必须**也**看运动帧。
+//
+// 原来只看静止帧，理由是"静止帧也会付排序的钱" —— 补丁 7 之后这个前提不成立了：相机不动时
+// 投影器与排序整段复用，静止帧恰恰是最便宜的帧（4M 模型实测 静止 3.0ms vs 运动 5.7ms）。
+// 于是"静止 45ms（闸门 60ms 不触发）、运动 90ms（拖拽一顿一顿）"这种组合**永远不会降级**，
+// 而用户报的就是这一类（飞行模式右键拖拽顿挫）。用户感到顿挫的是运动帧，判据就得看运动帧。
+{
+    const q = make();
+    q.update(false, 1000000, true, 20, null, 0);                       // settled: cheap
+    // a moving frame far over budget (33 ms) arrives — reported as the moving peak
+    const changed = q.update(true, 1000000, true, 20, 60, 1000, 60);
+    check('a slow MOVING frame arms degradation even when the settled frame is cheap',
+        q.autoEngaged === true && q.engaged === true && q.renderScale < 1,
+        `autoEngaged=${q.autoEngaged} engaged=${q.engaged} scale=${q.renderScale} (settled 20ms, moving peak 60ms, budget ${q.budgetMs}ms)`);
+    check('...and that arming does not degrade the settled view',
+        (q.update(false, 1000000, true, 20, null, 1100, 60), q.engaged === false && q.renderScale === 1),
+        `engaged=${q.engaged} scale=${q.renderScale}`);
+}
+{
+    // a moving frame inside the budget must NOT arm (no gratuitous quality loss on a fast machine)
+    const q = make();
+    q.update(false, 1000000, true, 20, null, 0);
+    q.update(true, 1000000, true, 20, 30, 1000, 30);                   // 30 ms < 33 ms budget
+    check('a moving frame inside the budget does not arm degradation',
+        q.autoEngaged === false && q.engaged === false,
+        `autoEngaged=${q.autoEngaged} engaged=${q.engaged} (moving peak 30ms vs budget ${q.budgetMs}ms)`);
+}
+{
+    // the factor is inclusive of its own step line: arming must be above the 1.05 lever line
+    const q = make();
+    check('the moving-frame arming threshold sits above the lever step line',
+        q.movingEngageFactor > 1.05,
+        `movingEngageFactor=${q.movingEngageFactor} (lever steps coarser above 1.05x budget)`);
+}
+{
+    // 运动帧峰值会**黏住**（它是最近 30 个运动帧的窗口峰值，相机静止后不再有新样本 ⇒ 不会衰减）：
+    // 于是"这一局拖拽很重"的记忆会留到下一次交互，下一次一开手就降级（而不是先掉几帧再降）。
+    const q = make();
+    q.update(false, 1000000, true, 20, null, 0);
+    q.update(true, 1000000, true, 20, 60, 1000, 60);
+    const armedDuring = q.autoEngaged;
+    // 相机停了：静止帧很便宜，但运动帧峰值仍在窗口里
+    q.update(false, 1000000, true, 20, null, 1400, 60);
+    check('a heavy moving peak stays armed across the settle (next gesture degrades from frame 1)',
+        armedDuring === true && q.autoEngaged === true,
+        `armed during=${armedDuring} after settling=${q.autoEngaged} (settled 20ms is under the 60ms gate)`);
+    check('...while the settled view itself stays at full resolution',
+        q.engaged === false && q.renderScale === 1,
+        `engaged=${q.engaged} scale=${q.renderScale}`);
+}
+{
+    // 两个样本都没有（启动早期 / 刚 reset）：保持上一次判定，而不是清成 false
+    const q = make();
+    q.update(false, 1000000, true, 70, null, 0);            // a slow settled frame arms it
+    const armed = q.autoEngaged;
+    q.update(true, 1000000, true, null, null, 100, null);   // neither a settled nor a moving sample
+    check('a frame with no samples at all keeps the previous verdict instead of clearing it',
+        armed === true && q.autoEngaged === true,
+        `armed=${armed} after a frame with no samples autoEngaged=${q.autoEngaged}`);
+}
+
 // 2. moving + armed = degraded, and the level is steered toward the budget
 {
     const q = make();
