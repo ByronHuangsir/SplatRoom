@@ -400,11 +400,48 @@ class Camera extends Element {
     }
 
     /**
+     * 飞行模式"就地转身"到**绝对**方位角，立即生效（无阻尼）。离线导出（旋转台"环视"）专用。
+     *
+     * 为什么不能用 `adjustHeading`：它走 `setAzimElev(newAzim, elev)` 的**默认阻尼 tween**，
+     * 而且 `focalPointTween.goto(..., dampingFactor)` 也阻尼。`TweenValue.update(dt)` 是按
+     * **真实帧时间**推进的，于是"这一帧转了多少"变成"这一帧渲染花了多久"的函数；
+     * 而导出的帧时间天然一快一慢（`SORT_INTERVAL` 每 N 帧才重排一次，重排帧贵得多）
+     * ⇒ 转出来的旋转一卡一卡。
+     *
+     * 实测（用户 8M 点 / 4K / look 模式的成品 mp4 解码，720 帧无丢帧无重复）：
+     * 相邻帧的内容位移在约 **19** 与 **10.5** 之间反复（应恒定），呈 4~11 帧的准周期；
+     * 本机用 5M 点复现时"实际渲染角度"每帧 = 1.27°~3.88°（应为恒定 2.00°，stddev 0.246）。
+     * 环绕（orbit）模式本来就没事 —— 它用 `setAzimElev(azim, elev, 0)`（阻尼 0 = 立即生效）。
+     *
+     * 语义与 `look()` 一致（相机位置冻结、只改朝向），只是方位角由调用方**绝对**给出。
+     */
+    setLookHeading(azim: number, elev: number) {
+        const d = this.distance * this.sceneRadius / this.fovFactor;
+
+        // 与 look() 同一套：位置只算一次，之后由 lookCameraPos 冻结
+        if (!this.lookCameraPos) {
+            Camera.calcForwardVec(forwardVec, this.azim, this.elevation);
+            this.lookCameraPos = this.focalPoint.clone().add(forwardVec.clone().mulScalar(d));
+        }
+        const pos = this.lookCameraPos;
+
+        Camera.calcForwardVec(forwardVec, azim, elev);
+        const focalPoint = pos.clone().sub(forwardVec.clone().mulScalar(d));
+
+        // 0 = 立即生效（`TweenValue.goto` 在 transitionTime 为 0 时直接把 target 拷进 value）
+        const clampedElev = Math.max(this.minElev, Math.min(this.maxElev, elev));
+        this.azimElevTween.goto({ azim: mod(azim, 360), elev: clampedElev }, 0);
+        this.focalPointTween.goto(focalPoint, 0);
+        this.lookCameraPos = pos;
+        this.ortho = false;
+        this.scene?.events.fire('camera.poseChanged', { azim, elev: clampedElev });
+    }
+
+    /**
      * Adjust pitch (elevation) by delta degrees. In orbit mode rotates around
      * the focal point; in fly mode rotates around the camera position.
      */
-    adjustPitch(delta: number) {
-        this.cameraViewMode = false;
+    adjustPitch(delta: number) {        this.cameraViewMode = false;
         if (this.controlMode === 'fly') {
             // Fly mode: rotate around camera position (look-style)
             const d = this.distance * this.sceneRadius / this.fovFactor;

@@ -1547,10 +1547,15 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
                     events.fire('timeline.time', frameIndex / frameRate * timelineFps);
 
                     if (mode === 'look') {
-                        // 环视: camera position stays fixed, only the heading
-                        // turns. adjustHeading in fly mode rotates around the
-                        // camera position (not the focal point).
-                        scene.camera.adjustHeading(360 / totalFrames);
+                        // 环视: camera position stays fixed, only the heading turns.
+                        //
+                        // ⚠️ 必须用**绝对**方位角 + 无阻尼（`setLookHeading`），不能用
+                        // `adjustHeading`（增量 + 默认阻尼 tween）：TweenValue 按**真实帧时间**
+                        // 推进，"这一帧转多少"就成了"这一帧渲染多久"的函数，而导出每
+                        // `SORT_INTERVAL` 帧才重排一次、帧时间天然一快一慢 ⇒ 转出来的旋转一卡一卡。
+                        // 实测用户 8M/4K 成品 mp4：相邻帧内容位移在 ~19 与 ~10.5 间反复（应恒定）。
+                        // 环绕模式本来就是绝对的（`setAzimElev(azim, elev, 0)`），所以只有环视有这个问题。
+                        scene.camera.setLookHeading(startAzim + frameIndex * 360 / totalFrames, startElev);
                     } else {
                         // 环绕: distribute 360° evenly across all frames,
                         // orbiting around the user's focal point
