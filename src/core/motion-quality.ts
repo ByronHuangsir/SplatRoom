@@ -242,8 +242,8 @@ class MotionQuality {
      * @param movingGpuMs - GPU span of the most recent *moving* frame (null when unknown).
      * @param now - `performance.now()`.
      * @param movingPeakGpuMs - peak GPU span over recent *moving* frames
-     *   (`GpuFrameTiming.movingSpanPeak`); only used for the engage verdict. Defaults to
-     *   `movingGpuMs` so existing callers/tests keep their behaviour.
+     * (`GpuFrameTiming.movingSpanPeak`); only used for the engage verdict. Defaults to
+     * `movingGpuMs` so existing callers/tests keep their behaviour.
      * @returns true when the applied quality changed on this frame.
      */
     update(

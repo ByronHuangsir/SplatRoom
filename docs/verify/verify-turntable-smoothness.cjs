@@ -106,11 +106,16 @@ const runMode = (page, mode) => page.evaluate(async (opts) => {
 
         for (const mode of ['look', 'orbit']) {
             const r = await runMode(page, mode);
+            // ⚠️ 采样点是 copyRt，而**空帧守卫重出时会再 copyRt 一次**（见 render.ts 的
+            // readFrameWithBlankGuard），于是会有若干"角度没变"的重复样本。它们不代表相机在一次
+            // 导出帧里转了 0°，只是同一帧被读了两次 ⇒ 这里只统计**真正推进**的步长。
             const steps = [];
+            let duplicateSamples = 0;
             for (let i = 1; i < r.samples.length; i++) {
                 let d = r.samples[i].rendered - r.samples[i - 1].rendered;
                 while (d > 180) d -= 360;
                 while (d < -180) d += 360;
+                if (Math.abs(d) < 1e-9) { duplicateSamples++; continue; }
                 steps.push(d);
             }
             const abs = steps.map(Math.abs);
@@ -121,10 +126,11 @@ const runMode = (page, mode) => page.evaluate(async (opts) => {
                 return Math.sqrt(dx * dx + dy * dy + dz * dz);
             })) : 0;
             results[mode] = {
-                frames: r.frames, samples: r.samples.length, error: r.error,
+                frames: r.frames, samples: r.samples.length, duplicateSamples, error: r.error,
                 idealStep: +ideal.toFixed(6),
                 stepMean: +mean.toFixed(6), stepMin: +Math.min(...abs).toFixed(6), stepMax: +Math.max(...abs).toFixed(6),
                 stepStdDev: +sd.toFixed(8),
+                stepsCount: steps.length,
                 totalRotation: +steps.reduce((a, b) => a + b, 0).toFixed(4),
                 cameraPositionSpread: +posSpread.toFixed(6),
                 lookPosHeldEveryFrame: r.samples.every(s => s.hasLookPos),
@@ -141,10 +147,12 @@ const runMode = (page, mode) => page.evaluate(async (opts) => {
             `${look.frames} frames (expected ${totalFrames}) error=${look.error}`);
 
         check('look mode (环视): every exported frame advances the SAME angle',
-            look.samples > 2 && look.stepStdDev < 1e-6 && Math.abs(look.stepMean - ideal) < 1e-6,
+            look.samples > 2 && look.stepsCount === totalFrames - 1 &&
+            look.stepStdDev < 1e-6 && Math.abs(look.stepMean - ideal) < 1e-6,
+            `${look.stepsCount} advancing steps (expected ${totalFrames - 1}), ` +
             `step mean ${look.stepMean}° min ${look.stepMin}° max ${look.stepMax}° stddev ${look.stepStdDev} ` +
-            `(ideal ${ideal}°); before the fix this was 1.27°–3.88° with stddev 0.246 at 2° ideal ` +
-            `— i.e. 34/179 frames off by >10%`);
+            `(ideal ${ideal}°; ${look.duplicateSamples} duplicate samples from blank-frame retries ignored); ` +
+            'before the fix this was 1.27°–3.88° with stddev 0.246 at 2° ideal — i.e. 34/179 frames off by >10%');
 
         check('look mode: no ease-in at the start (the first frames are not short)',
             look.first8Steps.length === 0 || look.first8Steps.every(v => Math.abs(Math.abs(v) - ideal) < 1e-6),

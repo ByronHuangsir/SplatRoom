@@ -441,7 +441,8 @@ class Camera extends Element {
      * Adjust pitch (elevation) by delta degrees. In orbit mode rotates around
      * the focal point; in fly mode rotates around the camera position.
      */
-    adjustPitch(delta: number) {        this.cameraViewMode = false;
+    adjustPitch(delta: number) {
+        this.cameraViewMode = false;
         if (this.controlMode === 'fly') {
             // Fly mode: rotate around camera position (look-style)
             const d = this.distance * this.sceneRadius / this.fovFactor;

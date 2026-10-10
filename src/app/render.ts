@@ -262,6 +262,94 @@ const waitForSort = (instance: any, scene: Scene, timeoutMs: number) => {
     });
 };
 
+// ---- 空帧检测 + 重出这一帧 ---------------------------------------------------------------
+//
+// 由来（2026-10-09 实测）：导出循环**每帧换一个相机、然后立刻读回**，而 unified（WebGPU GPU 排序）
+// 通路的投影 / 排序 / 视锥剔除与绘制是异步的、world 的每帧更新还有节流。当**每帧转角较大**时，
+// 这一帧的剔除可能仍按上一帧的视锥算，于是整片判空 ⇒ 这一帧一个高斯都没画。
+//
+// 实测（5,000,000 点模型，160x90，旋转台）：
+//   速度 360°/s（12°/帧）⇒ 30 帧里 **22 帧整幅只有清屏色**；
+//   而且 **PNG 帧序列与 webm 视频两条通路空的是同一些帧** ⇒ 与输出格式无关、与相机位姿相关。
+//   速度 60°/s（2°/帧）、以及用户实际的 15°/s（0.5°/帧）⇒ 帧帧都有内容。
+// 空帧写进成品就是"闪一下 / 卡一下"，所以在写盘 / 编码**之前**检测，并重新出这一帧。
+const MAX_BLANK_FRAME_RETRIES = 3;
+
+/**
+ * 一次导出里"空帧重试"的记账。
+ * - `retries`：总共重出过多少帧（诊断用，导出结束会写到
+ *   `globalThis.__SPLATROOM_EXPORT_BLANK_RETRIES__`）。
+ * - `blankFrames` / `gaveUp`：连续多个空帧说明**重出也没用**（实测 5M 模型导出到 160×90 时
+ *   22/30 帧恒空：那个尺寸下高斯是亚像素的，unified 投影器的 `minPixelSize` 剔除把它们全剔了），
+ *   此时继续每帧重试 3 次只会让导出慢 7 倍（实测 596 ms → 4274 ms）。所以空帧累计到阈值就
+ *   本趟不再重试，只保留告警。
+ */
+type BlankFrameGuard = { retries: number; blankFrames: number; gaveUp: boolean };
+
+const createBlankFrameGuard = (): BlankFrameGuard => ({ retries: 0, blankFrames: 0, gaveUp: false });
+
+const MAX_BLANK_FRAMES_BEFORE_GIVING_UP = 3;
+
+/**
+ * 整帧同色（含全透明）⇒ 只可能是"清屏之后什么都没画"。
+ * 隔点采样：模型在画面里是成片的，不是孤立一两个像素，隔点不会漏。
+ */
+const frameIsUniform = (data: Uint8Array, width: number, height: number): boolean => {
+    const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3];
+    for (let p = 1, n = width * height; p < n; p += 2) {
+        const i = p * 4;
+        if (data[i] !== r0 || data[i + 1] !== g0 || data[i + 2] !== b0 || data[i + 3] !== a0) {
+            return false;
+        }
+    }
+    return true;
+};
+
+/**
+ * 把当前离屏画面读进 `data`；若这一帧是空帧就再出一帧重读（最多 `MAX_BLANK_FRAME_RETRIES` 次）。
+ * 空帧计数与"放弃重试"状态记在 `guard` 上（见 `BlankFrameGuard`）。
+ *
+ * @param requestFrame - 重新请求并等待一帧（调用方给，保持各导出通路的取帧方式不变）
+ */
+const readFrameWithBlankGuard = async (
+    guard: BlankFrameGuard,
+    scene: Scene,
+    data: Uint8Array,
+    width: number,
+    height: number,
+    requestFrame: () => Promise<unknown>
+): Promise<void> => {
+    const { mainTarget, workTarget } = scene.camera;
+    for (let attempt = 0; ; attempt++) {
+        scene.dataProcessor.copyRt(mainTarget, workTarget);
+        await workTarget.colorBuffer.read(0, 0, width, height, { renderTarget: workTarget, data, immediate: true });
+        const blank = frameIsUniform(data, width, height);
+        if (!blank || guard.gaveUp || attempt >= MAX_BLANK_FRAME_RETRIES) {
+            if (blank) {
+                guard.blankFrames++;
+                if (guard.blankFrames === 1) {
+                    console.warn('[render] a frame came back empty (nothing drawn) — re-rendering it before writing');
+                }
+                if (guard.blankFrames >= MAX_BLANK_FRAMES_BEFORE_GIVING_UP && !guard.gaveUp) {
+                    guard.gaveUp = true;
+                    console.warn(
+                        `[render] ${guard.blankFrames} frames came back empty even after re-rendering — retries disabled for the rest of this export. ` +
+                        'Most likely the export resolution is too small for this model (the unified projector culls sub-pixel gaussians, minPixelSize), ' +
+                        'or the model is not in view.'
+                    );
+                }
+            }
+            return;
+        }
+        guard.retries++;
+        // 给引擎两帧把投影 / 排序 / 剔除推进完，再重新出帧读一次
+        await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+        await requestFrame();
+    }
+};
+
 const downloadFile = (data: ArrayBuffer | Uint8Array<ArrayBuffer>, filename: string, type = 'application/octet-stream') => {
     const blob = new Blob([data], { type });
     const url = window.URL.createObjectURL(blob);
@@ -381,6 +469,7 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
         let equirect: EquirectRenderer | null = null;
         let savedFov = 0;
         let savedOrtho = false;
+        const blankGuard = createBlankFrameGuard();
 
         try {
             const { width, height, transparentBg, showDebug, format, quality, projection, levelHorizon } = imageSettings;
@@ -458,12 +547,12 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
                 // for render to finish
                 await postRender();
 
-                const { mainTarget, workTarget } = scene.camera;
-
-                scene.dataProcessor.copyRt(mainTarget, workTarget);
-
-                // read the rendered frame
-                await workTarget.colorBuffer.read(0, 0, width, height, { renderTarget: workTarget, data, immediate: true });
+                // 读回 + 空帧守卫（空帧会被重新出帧重读，见 readFrameWithBlankGuard）
+                await readFrameWithBlankGuard(blankGuard, scene, data, width, height, async () => {
+                    scene.forceRender = true;
+                    await postRender();
+                });
+                (globalThis as any).__SPLATROOM_EXPORT_BLANK_RETRIES__ = blankGuard.retries;
             }
 
             flipReadbackIfNeeded(data, width, height, scene.app.graphicsDevice);
@@ -577,6 +666,8 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
             let equirect: EquirectRenderer | null = null;
             let savedFov = 0;
             let savedOrtho = false;
+            // 空帧守卫的累计计数（见 readFrameWithBlankGuard）；声明在 try 之外，收尾也要用
+            const blankGuard = createBlankFrameGuard();
 
             try {
                 const { startFrame, endFrame, frameRate, width, height, bitrate, transparentBg, showDebug, format, codec: codecChoice, projection, levelHorizon } = videoSettings;
@@ -844,13 +935,11 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
 
                 // capture the current video frame
                 const captureFrame = async (frameTime: number) => {
-                    const { mainTarget, workTarget } = scene.camera;
-
-                    scene.dataProcessor.copyRt(mainTarget, workTarget);
-
-                    // read the rendered frame
-                    await workTarget.colorBuffer.read(0, 0, width, height, { renderTarget: workTarget, data, immediate: true });
-
+                    // 读回 + 空帧守卫（空帧会被重新出帧重读，见 readFrameWithBlankGuard）
+                    await readFrameWithBlankGuard(blankGuard, scene, data, width, height, async () => {
+                        scene.lockedRender = true;
+                        await postRender();
+                    });
                     await encodeFrame(frameTime);
                 };
 
@@ -1022,6 +1111,11 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
                 scene.lockedRenderMode = false;
                 scene.forceRender = true;       // camera likely moved, finish with normal render
 
+                if (blankGuard.retries > 0) {
+                    console.warn(`[render] video: ${blankGuard.retries} frame(s) came back empty and were re-rendered (unified sort/cull lag)`);
+                }
+                // 诊断用：导出结束后仍可读到这次用了多少次空帧重试（套件与现场排障都靠它）
+                (globalThis as any).__SPLATROOM_EXPORT_BLANK_RETRIES__ = blankGuard.retries;
                 events.fire('progressEnd');
             }
         };
@@ -1046,6 +1140,8 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
         let savedFov = 0;
         let savedOrtho = false;
         let cancelled = false;
+        // 空帧守卫的累计计数（见 readFrameWithBlankGuard）
+        const blankGuard = createBlankFrameGuard();
         const cancelHandler = events.on('progressCancel', () => {
             cancelled = true;
         });
@@ -1178,9 +1274,11 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
                     scene.lockedRender = true;
                     await postRender();
 
-                    const { mainTarget, workTarget } = scene.camera;
-                    scene.dataProcessor.copyRt(mainTarget, workTarget);
-                    await workTarget.colorBuffer.read(0, 0, width, height, { renderTarget: workTarget, data, immediate: true });
+                    // 读回 + 空帧守卫（空帧会被重新出帧重读，见 readFrameWithBlankGuard）
+                    await readFrameWithBlankGuard(blankGuard, scene, data, width, height, async () => {
+                        scene.lockedRender = true;
+                        await postRender();
+                    });
                 }
 
                 flipReadbackIfNeeded(data, width, height, scene.app.graphicsDevice);
@@ -1351,6 +1449,10 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
             // error/cancel — otherwise the listener leaks and the progress bar
             // stays visible after a failed keyframe export.
             cancelHandler.off();
+            if (blankGuard.retries > 0) {
+                console.warn(`[render] keyframes: ${blankGuard.retries} frame(s) came back empty and were re-rendered (unified sort/cull lag)`);
+            }
+            (globalThis as any).__SPLATROOM_EXPORT_BLANK_RETRIES__ = blankGuard.retries;
             events.fire('progressEnd');
             events.fire('stopSpinner');
         }
@@ -1386,6 +1488,8 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
             let savedFocalPoint: Vec3 | null = null;
             let savedAutoRotateMode: string | null = null;
             let savedControlMode: string | null = null;
+            // 空帧守卫的累计计数（见 readFrameWithBlankGuard）
+            const blankGuard = createBlankFrameGuard();
 
             // Pause the live auto-rotation (if the user had the turntable
             // running in the preview viewport) so it does NOT also advance
@@ -1583,10 +1687,11 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
                     scene.lockedRender = true;
                     await postRender();
 
-                    // Read pixels
-                    const { workTarget } = scene.camera;
-                    scene.dataProcessor.copyRt(scene.camera.mainTarget, workTarget);
-                    await workTarget.colorBuffer.read(0, 0, width, height, { renderTarget: workTarget, data, immediate: true });
+                    // Read pixels（带空帧守卫：读回是空的就重新出帧重读，见 readFrameWithBlankGuard）
+                    await readFrameWithBlankGuard(blankGuard, scene, data, width, height, async () => {
+                        scene.lockedRender = true;
+                        await postRender();
+                    });
 
                     flipReadbackIfNeeded(data, width, height, scene.app.graphicsDevice);
 
@@ -1709,6 +1814,11 @@ const registerRenderEvents = (scene: Scene, events: Events) => {
                 scene.lockedRenderMode = false;
                 scene.forceRender = true;
 
+                if (blankGuard.retries > 0) {
+                    console.warn(`[render] turntable: ${blankGuard.retries} frame(s) came back empty and were re-rendered (unified sort/cull lag)`);
+                }
+                // 诊断用：导出结束后仍可读到这次用了多少次空帧重试（套件与现场排障都靠它）
+                (globalThis as any).__SPLATROOM_EXPORT_BLANK_RETRIES__ = blankGuard.retries;
                 events.fire('progressEnd');
             }
         };
