@@ -308,6 +308,35 @@ const canvasCoverage = async (page) => {
             checks[checks.length - 1].na = true;
         }
 
+        // ⚠️ 2026-10-10：判据用的统计量必须**抗离群点**。实测真实扫描件（5M 点）：导入/首帧那种
+        // 一次性卡顿会让"运动帧窗口最大值"读到 **406.9ms**，而稳态运动帧只有 1~2.6ms ——
+        // 取 max 时这个离群值会赖在 30 帧窗口里，把降级**一直武装着**：之后任何一次相机移动都会
+        // 启动贡献剔除阶梯（tier B 上限 1500，每 50ms ×2），而那个阶梯在扫描件上是悬崖
+        // （同模型实测 mc 3→30→300→1500 时覆盖率 39.1%→33.1%→3.8%→0%），表现就是
+        // 用户报的"转到顶视图时后面的高斯切入"。现在取 p80。
+        const outlierRobust = await page.evaluate(() => {
+            const gft = window.scene.gpuFrameTiming;
+            const busy = window.scene.motionQuality.contested ?? null;
+            void busy;
+            const saved = gft._movingRecent.slice();
+            gft._movingRecent.length = 0;
+            for (let i = 0; i < 29; i++) gft._movingRecent.push(2.5);
+            gft._movingRecent.push(406.9);              // 一个一次性卡顿
+            const peakWithOutlier = gft.movingSpanPeak;
+            gft._movingRecent.length = 0;
+            for (let i = 0; i < 30; i++) gft._movingRecent.push(60);   // 真的一直很慢
+            const peakWhenTrulySlow = gft.movingSpanPeak;
+            gft._movingRecent.length = 0;
+            for (const v of saved) gft._movingRecent.push(v);
+            return { peakWithOutlier, peakWhenTrulySlow, budget: window.scene.motionQuality.budgetMs, factor: window.scene.motionQuality.movingEngageFactor };
+        });
+        check('the moving-frame verdict ignores a one-off stall but still sees a genuinely slow scene',
+            outlierRobust.peakWithOutlier !== null && outlierRobust.peakWhenTrulySlow !== null &&
+            outlierRobust.peakWithOutlier < outlierRobust.budget * outlierRobust.factor &&
+            outlierRobust.peakWhenTrulySlow > outlierRobust.budget * outlierRobust.factor,
+            `one 406.9ms stall among 29 fast frames -> ${outlierRobust.peakWithOutlier}ms (arming needs > ` +
+            `${(outlierRobust.budget * outlierRobust.factor).toFixed(1)}ms) ; 30 x 60ms -> ${outlierRobust.peakWhenTrulySlow}ms`);
+
         await page.evaluate(() => {
             window.scene.motionQuality.forceMovingGpuMs = null;
             window.scene.motionQuality.reset();

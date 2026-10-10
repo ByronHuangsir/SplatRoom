@@ -43,6 +43,18 @@ type GpuSpanStats = {
 // result rather than a slow frame (see the guard in _onReport).
 const MAX_PLAUSIBLE_FRAME_MS = 10000;
 
+/**
+ * 稳健分位数（`p` ∈ [0,1]）：先拷贝再排序，空数组返回 null。
+ * 用在"运动帧贵不贵"的判据上，见 `movingSpanPeak` 的说明（取 max 会被一次性卡顿毒化）。
+ */
+const percentile = (values: number[], p: number): number | null => {
+    if (values.length === 0) {
+        return null;
+    }
+    const sorted = values.slice().sort((a, b) => a - b);
+    return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+};
+
 const _spanStats = (values: number[]): GpuSpanStats => {
     if (values.length === 0) {
         return { count: 0, p50: null, p95: null, max: null };
@@ -97,11 +109,17 @@ class GpuFrameTiming {
      * 实测 `autoEngaged=false / engaged=false / level=[0]` —— 控制器知道超预算却一动不动。
      * 用户感到顿挫的正是**运动帧**，所以判据必须也看运动帧。
      *
-     * 取"最近窗口内的峰值"而不是最后一帧，理由与 settledSpanPeak 完全对称：
-     * 单帧会被噪声带偏，峰值回答的是"这个场景的运动帧能不能很贵"，且会随快帧自然衰减
-     * （窗口走完就丢掉，不会永久黏住）。
+     * ⚠️ **统计量必须是稳健分位数，不能取窗口最大值**（2026-10-10 实测教训）：
+     * 取 max 时，导入/首帧那种一次性卡顿（用户 5M 扫描件实测 **406.9ms**，而稳态运动帧只有
+     * **1~2.6ms**）会赖在 30 帧窗口里，把降级判据**一直武装着** —— 之后任何一次相机移动都会
+     * 启动贡献剔除阶梯（tier B 上限 1500，每 50ms ×2 往上爬）。而那个阶梯在有些扫描件上是**悬崖**：
+     * 同模型实测 `minContribution` 3→30→300→1500 时覆盖率 39.1%→33.1%→**3.8%**→**0%**，
+     * 表现就是用户报的"转到顶视图时后面的高斯切入"（模型被掏薄，后面那层透出来了）。
+     * 取 p80 后单个离群点完全不影响判据，而"真的一直很慢"的场景（多数帧超预算）依然会超阈值。
      */
-    movingSpanPeak: number | null = null;
+    get movingSpanPeak(): number | null {
+        return percentile(this._movingRecent, 0.8);
+    }
 
     /** how many recent settled samples the peak is taken over */
     settledPeakWindow = 30;
@@ -221,11 +239,11 @@ class GpuFrameTiming {
         const moving = !!mode;
         if (moving) {
             this.lastMovingGpuMs = gpuMs;
+            // 只记账：`movingSpanPeak` 是 getter，读的时候才算稳健分位数（见它的说明）
             this._movingRecent.push(gpuMs);
             if (this._movingRecent.length > this.settledPeakWindow) {
                 this._movingRecent.shift();
             }
-            this.movingSpanPeak = this._movingRecent.length ? Math.max(...this._movingRecent) : null;
         } else {
             this.lastSettledGpuMs = gpuMs;
             this._settledRecent.push(gpuMs);
@@ -284,7 +302,7 @@ class GpuFrameTiming {
         this._settledRecent.length = 0;
         this._movingRecent.length = 0;
         this.settledSpanPeak = null;
-        this.movingSpanPeak = null;
+        // `movingSpanPeak` 是 getter（由 _movingRecent 算出）⇒ 清空数组即可
         this.lastSettledGpuMs = null;
         this.lastMovingGpuMs = null;
         this._reports = 0;
