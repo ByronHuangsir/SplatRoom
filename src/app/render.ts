@@ -276,6 +276,13 @@ const waitForSort = (instance: any, scene: Scene, timeoutMs: number) => {
 const MAX_BLANK_FRAME_RETRIES = 3;
 
 /**
+ * 空帧重试里"等下一帧"的上限（ms）。`postRender()` 等的是 app 的 `postrender` 事件，
+ * 万一这一帧没被渲染出来就永远不 resolve ⇒ 必须兜底，否则整个导出会卡死
+ * （与 `waitForSort` 的 1~2 s 兜底同一约定）。
+ */
+const BLANK_RETRY_FRAME_TIMEOUT_MS = 2000;
+
+/**
  * 一次导出里"空帧重试"的记账。
  * - `retries`：总共重出过多少帧（诊断用，导出结束会写到
  *   `globalThis.__SPLATROOM_EXPORT_BLANK_RETRIES__`）。
@@ -342,11 +349,32 @@ const readFrameWithBlankGuard = async (
             return;
         }
         guard.retries++;
-        // 给引擎两帧把投影 / 排序 / 剔除推进完，再重新出帧读一次
+        // 给引擎两帧把投影 / 排序 / 剔除推进完，再重新出帧读一次。
+        //
+        // ⚠️ 这一次"等一帧"**必须有超时**：`postRender()` 是在等 app 的 `postrender` 事件，
+        // 若由于任何原因这一帧没被渲染出来，它就永远不 resolve —— 导出会**整个卡死**
+        // （实测：5M 模型 720p 连跑导出时，探针在 CDP 调用上挂了 30 分钟才超时）。
+        // 因此仿照本文件 `waitForSort` 的做法加有界兜底：超时就放弃这一帧的重试，
+        // 照原样把当前读到的画面交出去，绝不阻塞导出。
         await new Promise<void>((resolve) => {
             requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
         });
-        await requestFrame();
+        await Promise.race([
+            requestFrame(),
+            new Promise<void>((resolve) => {
+                setTimeout(() => {
+                    guard.gaveUp = true;
+                    console.warn(
+                        `[render] blank-frame retry timed out after ${BLANK_RETRY_FRAME_TIMEOUT_MS} ms waiting for a frame — ` +
+                        'giving up on retries for this export (the frame will be written as read)'
+                    );
+                    resolve();
+                }, BLANK_RETRY_FRAME_TIMEOUT_MS);
+            })
+        ]);
+        if (guard.gaveUp) {
+            return;
+        }
     }
 };
 
