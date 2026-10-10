@@ -43,6 +43,8 @@ const viewToBoxLocal = new Mat4();
 // SplatRoom patch: scratch buffers for per-frame main-view sort fallback.
 const _fallbackCamPos = new Vec3();
 const _fallbackCamDir = new Vec3();
+const _fallbackCamUp = new Vec3();
+const _fallbackLocalUp = new Vec3();
 const _fallbackLocalPos = new Vec3();
 const _fallbackLocalDir = new Vec3();
 const _fallbackInvModel = new Mat4();
@@ -296,6 +298,8 @@ class Splat extends Element {
     // splat re-dispatched a sort every frame once any camera moved)
     private _sortLastPos = new Vec3();
     private _sortLastDir = new Vec3();
+    // 相机 up（模型局部）——±Y 极点上的 azim 自转只改这一个轴，见 onPreRender 的说明
+    private _sortLastUp = new Vec3(0, 1, 0);
     // P0-2（2026-09-20，用户 2000 万点实测 ⑥）：交互期排序的"最小间隔 + 停手补一帧"状态。
     // 见 onPreRender 里那段的注释：每帧派发全量排序会让 worker 100% 饱和（实测轨道旋转
     // max 帧 462.8 ms、3 秒内 5 帧 >33 ms），而上游 SuperSplat 3.3.0 在运动帧**根本不排序**。
@@ -1878,18 +1882,31 @@ class Splat extends Element {
             const camWorld = mainCamNode.getWorldTransform();
             camWorld.getTranslation(_fallbackCamPos);
             camWorld.getZ(_fallbackCamDir);
+            // 相机"上"轴（2026-10-10，用户："顶视图后面的高斯切入，暂停后轻轻动一下才恢复"）：
+            // **±Y 极点**（顶/底视图，含右上角 ±Y 轴对齐与鼠标转到 elev≈±90）上，绕 Y 转 azim
+            // 既不改变相机位置、也不改变 forward —— 相机就在枢轴正上/正下方**原地自转**，只有 roll 在变。
+            // 只比 pos+forward 的话，这里会被判成"相机没动"：停手补帧、顺序刷新全部看不到这段运动，
+            // 顺序一直停在"到达极点之前"那一帧的姿态上 ⇒ 从顶上看下去就是后面的高斯切到前面
+            // （WebGPU/WebGL2 都中招，因为这套判定在应用层、两条通路共用）。elev 一离开 ±90，
+            // forward 立刻变 ⇒ "轻轻动一下就恢复"。把 up 纳入判定即可让极点上的运动也被看见。
+            camWorld.getY(_fallbackCamUp);
             const modelWorld = inst.meshInstance.node.getWorldTransform();
             _fallbackInvModel.copy(modelWorld).invert();
             _fallbackInvModel.transformPoint(_fallbackCamPos, _fallbackLocalPos);
             _fallbackInvModel.transformVector(_fallbackCamDir, _fallbackLocalDir);
+            _fallbackInvModel.transformVector(_fallbackCamUp, _fallbackLocalUp);
             const dx = _fallbackLocalPos.x - this._sortLastPos.x;
             const dy = _fallbackLocalPos.y - this._sortLastPos.y;
             const dz = _fallbackLocalPos.z - this._sortLastPos.z;
             const ddx = _fallbackLocalDir.x - this._sortLastDir.x;
             const ddy = _fallbackLocalDir.y - this._sortLastDir.y;
             const ddz = _fallbackLocalDir.z - this._sortLastDir.z;
+            const dux = _fallbackLocalUp.x - this._sortLastUp.x;
+            const duy = _fallbackLocalUp.y - this._sortLastUp.y;
+            const duz = _fallbackLocalUp.z - this._sortLastUp.z;
             const moved = dx * dx + dy * dy + dz * dz > 1e-12 ||
-                ddx * ddx + ddy * ddy + ddz * ddz > 1e-12;
+                ddx * ddx + ddy * ddy + ddz * ddz > 1e-12 ||
+                dux * dux + duy * duy + duz * duz > 1e-12;
 
             // ---- P0-2（2026-09-20，用户 2000 万点实测 ⑥）：交互期别再"每帧派一次全量排序" ----
             // 原来只要相机动了（epsilon 1e-12，等于"任何移动"）就派一次 worker 全量排序，
@@ -1907,6 +1924,7 @@ class Splat extends Element {
             if (moved) {
                 this._sortLastPos.copy(_fallbackLocalPos);
                 this._sortLastDir.copy(_fallbackLocalDir);
+                this._sortLastUp.copy(_fallbackLocalUp);
                 if (this._sortAdmit(now, _fallbackLocalPos, _fallbackLocalDir)) {
                     // 间隔/在飞/位移都允许：这一帧用的就是最新位姿，不需要再补帧
                     this._noteSortDispatched(now, _fallbackLocalPos, _fallbackLocalDir);
@@ -1920,6 +1938,15 @@ class Splat extends Element {
                 // 注意这里**不能**在"还没到点"时把 deadline 往后推：空闲帧会一直推，
                 // 补帧就永远不会发生（第一版就是这么写的）。
                 // `predict = false`：静止帧要的是精确顺序，不做延迟补偿（见 postSort 的说明）。
+                //
+                // ⚠️ 2026-10-10：**停手补帧必须真的发出去**。`dispatchSort` 在"有排序在飞"时
+                // 只把位姿记进 `_sortPending*` 排队（等完成事件补发），而补发点还要再等一次
+                // `_sortMinIntervalMs()` —— 停手补帧一旦被排进队列，就可能拖到完成事件之后、
+                // 甚至卡到 3 s 超时才发，画面就一直用着**到达极点之前那一帧**的顺序，
+                // 表现为"顺序错乱，暂停后轻轻动一下才恢复"。这里显式清掉在飞标记，
+                // 让最后一帧的位姿直接 postMessage（worker 侧本来就有 coalesce 补丁吸收这多发的一次）。
+                this._sortPendingSince = 0;
+                this._sortHasPending = false;
                 this._noteSortDispatched(now, _fallbackLocalPos, _fallbackLocalDir);
                 this.dispatchSort(_fallbackLocalPos, _fallbackLocalDir, false);
             }
