@@ -292,13 +292,15 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     // 拿不到，所以这里把"世界位移"换算成 **clip 位移** 加到投影位置上：
     //   worldCentre = srClipToWorld × proj（透视除法）
     //   clipDelta   = srViewProj × vec4(delta, 0)     ← 位移是方向量，w 记 0
-    // 种子用 splat 行号（cacheIdx）—— 主线用的是纹理坐标派生的种子，两者都是"每高斯一个伪随机数"，
-    // 具体取值不同（粒子本来就是随机的），分布一致。
+    // 种子必须用**稳定行号**（srRow，补丁 3 写入 projCache word 8）——见 :253 那段血泪教训。
+    // ⚠️ 2026-10-11 修正：这里原先误用 cacheIdx（**每帧重分配的排序槽位**），于是同一个高斯
+    // 的散射方向逐帧变化 ⇒ 粒子抖动/闪跳。主线用的是纹理坐标派生的种子，取值不同但同样"每高斯固定"，
+    // 分布一致；改用 srRow 后两条通路都是"每高斯一个固定的伪随机数"。
     // ⚠️ 特效在**裁剪盒之前**应用：下面算盒局部坐标时用的 proj 仍是原位置（特效与裁剪同时用属于边角情形）。
     var srEffProj: vec4f = proj;
     #ifndef PICK_PASS
         if (uniform.srEffectFade < 0.999 || uniform.srScatterProgress > 1e-4 || uniform.srEffectMode > 0.5) {
-            let srSeed: f32 = fract(f32(cacheIdx) * 0.61803398875);
+            let srSeed: f32 = fract(f32(srRow) * 0.61803398875);
             let srR1: f32 = fract(sin(srSeed * 12.9898) * 43758.5453);
             let srR2: f32 = fract(sin(srSeed * 78.233) * 12543.123);
             let srR3: f32 = fract(sin(srSeed * 33.912) * 7951.192);
