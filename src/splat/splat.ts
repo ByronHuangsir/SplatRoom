@@ -1904,9 +1904,12 @@ class Splat extends Element {
             const dux = _fallbackLocalUp.x - this._sortLastUp.x;
             const duy = _fallbackLocalUp.y - this._sortLastUp.y;
             const duz = _fallbackLocalUp.z - this._sortLastUp.z;
+            // A/B 开关（探针用，默认 false = 修好的行为）：true 时退回"只比 pos+forward"的旧判定，
+            // 用来证明探针确实测得到"极点运动不可见 ⇒ 顺序冻结"这个 bug。
+            const legacyMoved = (globalThis as any).__SPLATROOM_SORT_LEGACY_MOVED__ === true;
             const moved = dx * dx + dy * dy + dz * dz > 1e-12 ||
                 ddx * ddx + ddy * ddy + ddz * ddz > 1e-12 ||
-                dux * dux + duy * duy + duz * duz > 1e-12;
+                (!legacyMoved && dux * dux + duy * duy + duz * duz > 1e-12);
 
             // ---- P0-2（2026-09-20，用户 2000 万点实测 ⑥）：交互期别再"每帧派一次全量排序" ----
             // 原来只要相机动了（epsilon 1e-12，等于"任何移动"）就派一次 worker 全量排序，
@@ -1945,8 +1948,11 @@ class Splat extends Element {
                 // 甚至卡到 3 s 超时才发，画面就一直用着**到达极点之前那一帧**的顺序，
                 // 表现为"顺序错乱，暂停后轻轻动一下才恢复"。这里显式清掉在飞标记，
                 // 让最后一帧的位姿直接 postMessage（worker 侧本来就有 coalesce 补丁吸收这多发的一次）。
-                this._sortPendingSince = 0;
-                this._sortHasPending = false;
+                // A/B 开关（探针用，默认 false = 修好的行为）：true 时退回"排队等完成事件"的旧行为。
+                if ((globalThis as any).__SPLATROOM_SORT_LEGACY_SETTLE_QUEUE__ !== true) {
+                    this._sortPendingSince = 0;
+                    this._sortHasPending = false;
+                }
                 this._noteSortDispatched(now, _fallbackLocalPos, _fallbackLocalDir);
                 this.dispatchSort(_fallbackLocalPos, _fallbackLocalDir, false);
             }
