@@ -20,7 +20,9 @@
 //
 // 控制器只输出一个**粗化档位** `coarseness`（0 = 全分辨率，k = 比全分辨率粗 k 档），
 // 由调用方（Scene.updateLodSwitching）翻译成具体的代理层下标。这样它不认识 Asset、
-// 不认识 Splat，可以在 Node 里单测（见 `docs/verify/verify-browse-budget.mjs`）。
+// 不认识 Splat，可以在 Node 里单测。⚠️ 2026-10-11：原先这里引用的
+// `docs/verify/verify-browse-budget.mjs` **并不存在**（悬空引用）；browse 相关回归目前由
+// verify-left-panel-layout.cjs 与 verify-motion-quality*.cjs 间接覆盖。
 
 /** 60 fps 的帧预算（ms）。 */
 export const BROWSE_TARGET_MS = 16.7;
