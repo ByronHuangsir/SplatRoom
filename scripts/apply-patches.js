@@ -805,4 +805,57 @@ if (fs.existsSync(hybridPath)) {
     console.log('[SKIP] Patch 11: ' + hybridPath + ' not found');
 }
 
+// Patch 13（**正确性补丁**，2026-10-12）：并列决胜位放在键的**下方**，深度位完整保留。
+//
+// 症状（用户）："模型转到顶视图时，后面的高斯切入了" + "webgpu 顶部视图动也不会恢复"。
+// 机制（已实测定案，见 docs/顶视图排序错乱-并列决胜位与分箱位预算-2026-10-11.md）：
+//   顶视看地板/平面时**大量高斯深度真值并列**；GPU 基数排序是稳定排序 ⇒ 并列项保持"输入次序"
+//   = 每帧由 atomicAdd 重新分配的槽位序 ⇒ 每次重排换一个顺序；极点处转 azim 既不改变相机位置
+//   也不改变朝向 ⇒ 复用键（Patch 7）不变、不触发重排 ⇒ 画面卡在历史顺序，抖动后又换一个。
+// 与 Patch 6 的区别（**关键**）：Patch 6 是"原地替换键的低 N 位" ⇒ 远场 bin 的深度分辨率被砍成
+//   1/2^N（5M 时 119,837 → 1,872 级、步长 ≈ 高斯自身尺寸）⇒ 特定角度（顶视）碎掉，当年因此被关。
+//   本补丁把 24 位深度键**整体左移 N 位**、低 N 位放源行号低位 ⇒ 深度分辨率**零损失**；
+//   前提是排序位宽同步 = 深度位 + N（否则左移会把高位挤出排序窗口 —— 那正是老版崩掉的原因）。
+// 实测（_tmp/probe-ortho-reuse.cjs，5M 模型，极点"直切正交 vs 抖动后正交"的图差 meanAbs / >3 像素占比）：
+//   现状 1.596 / 14.0%  →  本补丁 0.030 / 0.1%（降 53×）；深场分辨率保持 119,837 级。
+// 对照：Patch 6（偷深度）0.138 / 0.8%；权重拉平无效（1.65）；只做组内前缀和 1.466。
+// 代价：基数排序多一趟（radixBits=8 ⇒ 24 位 3 趟 → 深度位+8 时 4 趟）。
+const srMarker13 = 'SplatRoom patch 13';
+const srTieShift = parseInt(process.env.SPLATROOM_TIE_SHIFT || '8', 10);
+const projChunk13 = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'compute-gsplat-projector.js');
+const hybrid13 = path.join(pcRoot, 'scene', 'gsplat-unified', 'gsplat-hybrid-renderer.js');
+if (srTieShift > 0 && fs.existsSync(projChunk13) && fs.existsSync(hybrid13)) {
+    const shiftMask = (1 << srTieShift) - 1;
+    let pc13 = fs.readFileSync(projChunk13, 'utf8');
+    let hy13 = fs.readFileSync(hybrid13, 'utf8');
+    if (pc13.includes(srMarker13) && hy13.includes(srMarker13)) {
+        console.log('[OK] Patch 13 already applied: tie bits below the key (shift ' + srTieShift + ')');
+    } else {
+        const keyAnchor = '\t\tsortKey = u32(binWeights[bin].base + binWeights[bin].divider * binFrac);';
+        const sortCallAnchor = '\t\treturn gpuSorter.sortIndirect(\n\t\t\tprojector.sortKeys,\n\t\t\telementCount,\n\t\t\troundedNumBits,';
+        const okKey = pc13.includes(keyAnchor);
+        const okCall = hy13.includes(sortCallAnchor);
+        if (!okKey || !okCall) {
+            console.log('[FAIL] Patch 13: anchors not found (key=' + okKey + ' call=' + okCall + ') - skipping');
+            process.exitCode = 1;
+        } else {
+            pc13 = pc13.replace(keyAnchor,
+                '\t\t// ' + srMarker13 + '：并列决胜位在键的下方（深度键整体左移 ' + srTieShift + ' 位，深度位零损失）。\n' +
+                '\t\t// 与 Patch 6（原地替换低位、远场分辨率砍成 1/2^' + srTieShift + '）根本不同；\n' +
+                '\t\t// 前提：排序位宽 = 深度位 + ' + srTieShift + '（见 gsplat-hybrid-renderer.js 的 sortIndirect 调用）。\n' +
+                '\t\tsortKey = (u32(binWeights[bin].base + binWeights[bin].divider * binFrac) << ' + srTieShift + 'u) | (projected.splatId & ' + shiftMask + 'u);');
+            hy13 = hy13.replace(sortCallAnchor,
+                '\t\treturn gpuSorter.sortIndirect(\n\t\t\tprojector.sortKeys,\n\t\t\telementCount,\n' +
+                '\t\t\t// ' + srMarker13 + '：排序位宽 = 深度位 + 并列决胜位（投影器侧 bucketCount 仍按 roundedNumBits\n' +
+                '\t\t\t// 计算 ⇒ 深度分辨率零损失，只是排序多覆盖 ' + srTieShift + ' 位低位）。\n' +
+                '\t\t\troundedNumBits + ' + srTieShift + ',');
+            fs.writeFileSync(projChunk13, pc13);
+            fs.writeFileSync(hybrid13, hy13);
+            console.log('[APPLIED] Patch 13: tie bits below the key (shift ' + srTieShift + ', sort bits +' + srTieShift + ')');
+        }
+    }
+} else {
+    console.log('[SKIP] Patch 13: disabled or engine files missing (SPLATROOM_TIE_SHIFT=' + srTieShift + ')');
+}
+
 console.log('[SplatRoom] Patches complete.');
