@@ -858,4 +858,229 @@ if (srTieShift > 0 && fs.existsSync(projChunk13) && fs.existsSync(hybrid13)) {
     console.log('[SKIP] Patch 13: disabled or engine files missing (SPLATROOM_TIE_SHIFT=' + srTieShift + ')');
 }
 
+// Patch 14（**可观测性补丁**，2026-10-13）：给 unified 排序通路装一个默认关闭的自检钩子。
+//
+// 目的：排序这类"静默变错"的缺陷，光看画面分不清是**键算错**、**并列拆不开**、还是**结果没被用上**。
+// 这个钩子让探针直接读到引擎**当帧真实使用**的分箱参数与排序键，把猜测换成数字：
+//   • __SPLATROOM_SORT_DEBUG__ = {}       ⇒ 每帧记录 minDist/maxDist/range/numBits/位姿/binWeights
+//   • __SPLATROOM_SORT_DEBUG__.keepKeys=1 ⇒ 额外让基数排序**不原地破坏** sortKeys，
+//     这样投影器写入的原始键能被回读（"键到底算成什么样"的唯一直接证据）。
+// 默认关闭时开销 = 每帧一次 globalThis 属性读取，不影响渲染路径。
+// 它是排序回归测试的取证底座：docs/verify 里的排序回归套件依赖这两个字段。
+const srMarker14 = 'SplatRoom patch 14';
+const hybrid14 = path.join(pcRoot, 'scene', 'gsplat-unified', 'gsplat-hybrid-renderer.js');
+const proj14 = path.join(pcRoot, 'scene', 'gsplat-unified', 'gsplat-projector.js');
+if (fs.existsSync(hybrid14)) {
+    let hy14 = fs.readFileSync(hybrid14, 'utf8');
+    if (hy14.includes(srMarker14)) {
+        console.log('[OK] Patch 14 already applied: sort self-check hook (hybrid renderer)');
+    } else {
+        const anchorParams14 = '\t\tconst { minDist, maxDist } = this.computeDistanceRange(worldState, cameraNode, params.radialSorting);';
+        const anchorDestructive14 = '\t\t\tvoid 0,\n\t\t\tfalse,\n\t\t\ttrue\n\t\t\t// destructiveKeys: projector overwrites sortKeys each frame before the sort';
+        const okP14 = hy14.includes(anchorParams14);
+        const okD14 = hy14.includes(anchorDestructive14);
+        if (!okP14 || !okD14) {
+            console.log('[FAIL] Patch 14: hybrid anchors not found (params=' + okP14 + ' destructive=' + okD14 + ') - skipping');
+            process.exitCode = 1;
+        } else {
+            hy14 = hy14.replace(anchorParams14, anchorParams14 + '\n' +
+                '\t\t// ' + srMarker14 + '：排序自检钩子（默认关闭 ⇒ 每帧只有一次属性读取的开销）。\n' +
+                '\t\tconst srSortDbg = typeof globalThis !== \'undefined\' ? globalThis.__SPLATROOM_SORT_DEBUG__ : null;\n' +
+                '\t\tif (srSortDbg) {\n' +
+                '\t\t\tconst srCamPos = cameraNode.getPosition();\n' +
+                '\t\t\tconst srCamFwd = cameraNode.forward;\n' +
+                '\t\t\tsrSortDbg.renderer = this;\n' +
+                '\t\t\tsrSortDbg.last = {\n' +
+                '\t\t\t\tminDist, maxDist, range: maxDist - minDist,\n' +
+                '\t\t\t\tinvRange: maxDist > minDist ? 1 / (maxDist - minDist) : 1,\n' +
+                '\t\t\t\tnumBits: roundedNumBits, radixBits, elementCount,\n' +
+                '\t\t\t\tradialSort: !!params.radialSorting, srReuse: !!srReuse,\n' +
+                '\t\t\t\tviewportWidth, viewportHeight, alphaClip,\n' +
+                '\t\t\t\tcameraPos: [srCamPos.x, srCamPos.y, srCamPos.z],\n' +
+                '\t\t\t\tcameraDir: [srCamFwd.x, srCamFwd.y, srCamFwd.z],\n' +
+                '\t\t\t\tcacheStride: this._cacheStride\n' +
+                '\t\t\t};\n' +
+                '\t\t}');
+            hy14 = hy14.replace(anchorDestructive14,
+                '\t\t\tvoid 0,\n\t\t\tfalse,\n' +
+                '\t\t\t// ' + srMarker14 + '：自检打开时让排序**不原地破坏** sortKeys（多一份键副本），\n' +
+                '\t\t\t// 这样探针能回读投影器写入的原始键 —— 这是"键到底算成什么样"的唯一直接证据。\n' +
+                '\t\t\t!(srSortDbg && srSortDbg.keepKeys)\n' +
+                '\t\t\t// destructiveKeys: projector overwrites sortKeys each frame before the sort');
+            fs.writeFileSync(hybrid14, hy14);
+            console.log('[APPLIED] Patch 14: sort self-check hook (hybrid renderer)');
+        }
+    }
+}
+if (fs.existsSync(proj14)) {
+    let pj14 = fs.readFileSync(proj14, 'utf8');
+    if (pj14.includes(srMarker14)) {
+        console.log('[OK] Patch 14 already applied: sort self-check hook (projector)');
+    } else {
+        const anchorBin14 = '\t\tconst binWeights = this.binWeightsUtil.compute(cameraBin, bucketCount);';
+        if (!pj14.includes(anchorBin14)) {
+            console.log('[FAIL] Patch 14: projector anchor not found - skipping');
+            process.exitCode = 1;
+        } else {
+            pj14 = pj14.replace(anchorBin14, anchorBin14 + '\n' +
+                '\t\t// ' + srMarker14 + '：记录当帧真实生效的分箱参数（自检用）。\n' +
+                '\t\tconst srDbg14 = typeof globalThis !== \'undefined\' ? globalThis.__SPLATROOM_SORT_DEBUG__ : null;\n' +
+                '\t\tif (srDbg14) {\n' +
+                '\t\t\tsrDbg14.lastBin = {\n' +
+                '\t\t\t\tcameraBin, bucketCount, numBits, range, invRange, minDist, maxDist,\n' +
+                '\t\t\t\tradialSort: !!radialSort,\n' +
+                '\t\t\t\tbinWeights: Array.from(binWeights || [])\n' +
+                '\t\t\t};\n' +
+                '\t\t}');
+            fs.writeFileSync(proj14, pj14);
+            console.log('[APPLIED] Patch 14: sort self-check hook (projector)');
+        }
+    }
+}
+
+// Patch 14b（**可观测性补丁**，2026-10-13）：让 projCache 可以被回读。
+//
+// 引擎里 `projCache = new StorageBuffer(device, bytes)` 没带 BUFFERUSAGE_COPY_SRC ⇒
+// copyBufferToBuffer 会被 WebGPU 丢弃、mapAsync 出来全是 0 —— 也就是说**投影结果在默认情况下
+// 根本无法取证**（sortKeys 带了该 usage，所以只有它能读）。排序问题一旦"静默变错"，
+// 没有 center 就无法把键对应回几何，只能靠猜（这一轮为此走了很多弯路）。
+// COPY_SRC 只是**允许被复制**，不额外占显存、不影响渲染路径，常开无副作用。
+const srMarker14b = 'SplatRoom patch 14b';
+const proj14b = path.join(pcRoot, 'scene', 'gsplat-unified', 'gsplat-projector.js');
+if (fs.existsSync(proj14b)) {
+    let pj14b = fs.readFileSync(proj14b, 'utf8');
+    if (pj14b.includes(srMarker14b)) {
+        console.log('[OK] Patch 14b already applied: projCache is readable (COPY_SRC)');
+    } else {
+        const anchor14b = '\t\t\tthis.projCache = new StorageBuffer(this.device, capacity * cacheStride * 4);';
+        if (!pj14b.includes(anchor14b)) {
+            console.log('[FAIL] Patch 14b: anchor not found - skipping');
+            process.exitCode = 1;
+        } else {
+            pj14b = pj14b.replace(anchor14b,
+                '\t\t\t// ' + srMarker14b + '：带 COPY_SRC，否则回读出来全是 0（投影结果无法取证）。\n' +
+                '\t\t\tthis.projCache = new StorageBuffer(this.device, capacity * cacheStride * 4, BUFFERUSAGE_COPY_SRC);');
+            fs.writeFileSync(proj14b, pj14b);
+            console.log('[APPLIED] Patch 14b: projCache is readable (COPY_SRC)');
+        }
+    }
+}
+
+// Patch 15（**正确性根治补丁**，2026-10-13）：深度键改用「保序 u32 映射」，取代分箱量化。
+//
+// ── 症状 ────────────────────────────────────────────────────────────────────
+// 用户："顶部视角（+Y / -Y）附近模型排序错误"。实测（共面地板夹具 + 逐角度扫描）：
+// **只有视线垂直于共面平面（elev = ±90）时出错**，其余角度全对。
+//
+// ── 根因（已实测取证，见 docs/probes/probe-sort-keys.cjs）────────────────────
+// 旧键把深度压进 32 个 bin、每个 bin 再量化成 divider 级整数：
+//     d        = dist * invRange * numBins
+//     binFloat = clamp(d, 0, numBins - 0.001)      ← 罪魁祸首
+//     sortKey  = u32(base[bin] + divider[bin] * binFrac) << 8 | tie
+// 顶视看一片共面高斯时，真实深度彼此相等、且常常**落在 [minDist,maxDist] 之外**
+// （minDist/maxDist 由 AABB 估算，而 center 是导入后经过 Y 轴翻转的世界坐标，两者语义不一致）。
+// 于是 d 撞上 clamp 的**上界**：深浅不同的两层被压成同一个 binFrac=0.999 ⇒ **拿到同一个键**。
+// GPU 基数排序是稳定排序，键相同 ⇒ 分不开 ⇒ 远层压住近层。
+// 实测两层的 depth 双双饱和在 bin 31（distinctDepths 上万，说明键已不携带深度信息）。
+//
+// ── 为什么"加并列决胜位"（Patch 13）治不好 ────────────────────────────────────
+// 决胜位只在"深度键本来就对、只是并列"时有用。这里的错是**键本身丢了深度信息**：
+// 两层的深度不同却被压成同一个键，再加多少决胜位也只是把错误顺序固定下来。
+// （实测 24 位 vs 32 位排序 A/B 结果逐位相同 —— 与这个判断一致。）
+//
+// ── 新做法 ───────────────────────────────────────────────────────────────────
+// IEEE754 单调映射：不同 float 深度 ⇒ 不同 u32，且保持大小顺序。
+//   • 不分箱、不依赖 invRange（range=0 也不会除零/爆炸）
+//   • 没有 clamp 上界 ⇒ 深度信息不会被抹掉
+//   • 真并列就是并列（数学上本就无先后），不需要决胜位
+// 位宽恒定 32（radixBits=8 ⇒ 4 趟，与原来一样 ⇒ 性能中性）。
+const srMarker15 = 'SplatRoom patch 15';
+// A/B 逃生门：SPLATROOM_SORT_KEY=bin 退回**旧的分箱量化键**。
+// 用途：① 验证回归套件真的能抓到这个缺陷（切到 bin ⇒ verify-sort-order.cjs 必须 FAIL）；
+//       ② 将来做任何排序改动的 A/B 对照。默认 monotonic（新方案）。
+const srSortKeyMode = (process.env.SPLATROOM_SORT_KEY || 'monotonic').toLowerCase();
+const projChunk15 = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'compute-gsplat-projector.js');
+const hybrid15 = path.join(pcRoot, 'scene', 'gsplat-unified', 'gsplat-hybrid-renderer.js');
+if (fs.existsSync(projChunk15) && fs.existsSync(hybrid15)) {
+    let pc15 = fs.readFileSync(projChunk15, 'utf8');
+    let hy15 = fs.readFileSync(hybrid15, 'utf8');
+    const hasNew15 = pc15.includes(srMarker15);
+    if (srSortKeyMode === 'bin' && hasNew15) {
+        // ---- 反向：还原成分箱量化键（A/B / 回归套件自检用）----
+        const newQuant = '\t\t// ' + srMarker15 + '：分箱量化已停用（保留变量声明以防其它 chunk 引用）。\n' +
+            '\t\t// 旧写法把深度夹到 clamp(d, 0, numBins-0.001)，顶视共面时会撞上界、把深度信息抹掉。\n' +
+            '\t\tlet d = dist * uniforms.invRange * f32(uniforms.numBins);\n' +
+            '\t\tlet binFloat = clamp(d, 0.0, f32(uniforms.numBins) - 0.001);\n' +
+            '\t\tlet bin = u32(binFloat);\n' +
+            '\t\tlet binFrac = binFloat - f32(bin);';
+        const oldQuant = '\t\tlet d = dist * uniforms.invRange * f32(uniforms.numBins);\n' +
+            '\t\tlet binFloat = clamp(d, 0.0, f32(uniforms.numBins) - 0.001);\n' +
+            '\t\tlet bin = u32(binFloat);\n' +
+            '\t\tlet binFrac = binFloat - f32(bin);';
+        // ⚠️ 顺序很关键：replace() 会改变字符串长度，**必须先 replace、再算 slice 用的索引**。
+        //    反过来的话索引会错位、把源文件切坏（第一版就是这么把 WGSL 弄坏的）。
+        pc15 = pc15.replace(newQuant, oldQuant);
+        const keyIdx = pc15.indexOf('\t\t// ' + srMarker15 + '：深度 -> 保序 u32');
+        const keyEndMark = '\t\tsortKey = srKey;';
+        const keyEnd = keyIdx >= 0 ? pc15.indexOf(keyEndMark, keyIdx) : -1;
+        const bitsIdx = hy15.indexOf('\t\t\t// ' + srMarker15 + '：键是**完整 32 位**的保序映射');
+        const bitsEndMark = '\t\t\t32,';
+        const bitsEnd = bitsIdx >= 0 ? hy15.indexOf(bitsEndMark, bitsIdx) : -1;
+        if (keyIdx < 0 || keyEnd < 0 || bitsIdx < 0 || bitsEnd < 0) {
+            console.log('[FAIL] Patch 15 revert: markers not found');
+            process.exitCode = 1;
+        } else {
+            pc15 = pc15.slice(0, keyIdx) +
+                '\t\tsortKey = (u32(binWeights[bin].base + binWeights[bin].divider * binFrac) << 8u) | (projected.splatId & 255u);' +
+                pc15.slice(keyEnd + keyEndMark.length);
+            hy15 = hy15.slice(0, bitsIdx) + '\t\t\troundedNumBits + 8,' + hy15.slice(bitsEnd + bitsEndMark.length);
+            fs.writeFileSync(projChunk15, pc15);
+            fs.writeFileSync(hybrid15, hy15);
+            console.log('[REVERTED] Patch 15 -> binned/quantized key (SPLATROOM_SORT_KEY=bin)');
+        }
+    } else if (srSortKeyMode === 'monotonic' && hasNew15) {
+        console.log('[OK] Patch 15 already applied: order-preserving u32 depth key');
+    } else if (srSortKeyMode === 'bin') {
+        console.log('[OK] Patch 15 not applied (SPLATROOM_SORT_KEY=bin)');
+    } else {
+        const anchorQuant = '\t\tlet d = dist * uniforms.invRange * f32(uniforms.numBins);\n' +
+            '\t\tlet binFloat = clamp(d, 0.0, f32(uniforms.numBins) - 0.001);\n' +
+            '\t\tlet bin = u32(binFloat);\n' +
+            '\t\tlet binFrac = binFloat - f32(bin);';
+        const anchorKey = '\t\tsortKey = (u32(binWeights[bin].base + binWeights[bin].divider * binFrac) << 8u) | (projected.splatId & 255u);';
+        const anchorBits = '\t\t\troundedNumBits + 8,';
+        const okQ = pc15.includes(anchorQuant), okK = pc15.includes(anchorKey), okB = hy15.includes(anchorBits);
+        if (!okQ || !okK || !okB) {
+            console.log('[FAIL] Patch 15: anchors not found (quant=' + okQ + ' key=' + okK + ' bits=' + okB + ') - skipping');
+            process.exitCode = 1;
+        } else {
+            pc15 = pc15.replace(anchorQuant,
+                '\t\t// ' + srMarker15 + '：分箱量化已停用（保留变量声明以防其它 chunk 引用）。\n' +
+                '\t\t// 旧写法把深度夹到 clamp(d, 0, numBins-0.001)，顶视共面时会撞上界、把深度信息抹掉。\n' +
+                '\t\tlet d = dist * uniforms.invRange * f32(uniforms.numBins);\n' +
+                '\t\tlet binFloat = clamp(d, 0.0, f32(uniforms.numBins) - 0.001);\n' +
+                '\t\tlet bin = u32(binFloat);\n' +
+                '\t\tlet binFrac = binFloat - f32(bin);');
+            pc15 = pc15.replace(anchorKey,
+                '\t\t// ' + srMarker15 + '：深度 -> 保序 u32（IEEE754 单调映射）。\n' +
+                '\t\t//   • 不同 float 深度 ⇒ 不同键，并保持大小顺序 ⇒ 排序结果 = 真实前后关系；\n' +
+                '\t\t//   • 不依赖 invRange / range（range=0 也不会除零、不会像分箱那样把噪声放大）；\n' +
+                '\t\t//   • 没有 clamp 上界 ⇒ 顶视共面时不会把不同深度压成同一个键。\n' +
+                '\t\t//   • 真并列 = 深度真值相等，本就无先后，不需要决胜位（Patch 13 的决胜位因此不再需要）。\n' +
+                '\t\t// ⚠️ 前提：排序位宽必须是**完整 32**（见 gsplat-hybrid-renderer.js），改小 = 砍掉深度高位。\n' +
+                '\t\tlet srDepth = max(dist, 0.0);\n' +
+                '\t\tvar srKey = bitcast<u32>(srDepth);\n' +
+                '\t\tif ((srKey & 0x80000000u) != 0u) { srKey = ~srKey; } else { srKey = srKey | 0x80000000u; }\n' +
+                '\t\tsortKey = srKey;');
+            hy15 = hy15.replace(anchorBits,
+                '\t\t\t// ' + srMarker15 + '：键是**完整 32 位**的保序映射，位宽必须 = 32。\n' +
+                '\t\t\t// 改小会砍掉深度的高位 ⇒ 重新引入"深度信息丢失"（顶视排序错的根因）。\n' +
+                '\t\t\t32,');
+            fs.writeFileSync(projChunk15, pc15);
+            fs.writeFileSync(hybrid15, hy15);
+            console.log('[APPLIED] Patch 15: order-preserving u32 depth key (sort bits = 32)');
+        }
+    }
+}
+
 console.log('[SplatRoom] Patches complete.');

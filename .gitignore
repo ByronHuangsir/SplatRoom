@@ -45,3 +45,6 @@ seg-lab/*.jpg
 scripts/dev-history/local/
 _tmp/
 release/
+
+# 打包输出目录（用于绕开被锁的 release/win-unpacked）
+release-new/
