@@ -213,6 +213,12 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     const saveDocument = async (options: { stream?: FileSystemWritableFileStream, filename?: string }): Promise<boolean> => {
         events.fire('startSpinner');
 
+        // 2026-10-20 审查修复（P0-4）：保存**必须**在全分辨率上做（与 scene.write 同一理由）。
+        // 保存写的是 `splat.splatData`（当前绑定的数据），代理层在绑时会把 10%~35% 的抽稀数据
+        // 且丢掉全部 SH 列写进 .ssproj / 导出包 —— 静默数据丢失。
+        await events.invoke('lod.restoreFullResolution');
+        events.invoke('lod.pin');
+
         // 保存过程里创建的写入器：失败时必须在 catch 里收尾（下面解释为什么），所以放在 try 外面
         let saveWriter: { abort?: () => Promise<void> } | null = null;
         let saveZipFs: { abort?: () => Promise<void> } | null = null;
@@ -291,6 +297,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             });
             return false;
         } finally {
+            events.invoke('lod.unpin');
             events.fire('stopSpinner');
         }
     };

@@ -4,13 +4,27 @@
 // show up as the mask stroke in the upper half matching the rect in the lower
 // half instead.
 //
-// Requires the asymmetric model: node docs/verify/gen-test-splat.cjs dist/test-model.ply --asym
+// 夹具：竖直非对称模型（`--asym`：前墙只在上半、后墙只在下半）。
+// 2026-10-15：原来注释要求"先手工把 dist/test-model.ply 生成成 --asym 版"，
+//   但 test-model.ply 是 20+ 个套件的公共夹具，把它改成非对称会污染其它套件；
+//   而且不重新生成时跑的就是对称版 ⇒ 本套件必挂（实测 mask 249 vs rect 199）。
+//   现在用**独立文件名** test-model-asym.ply，并在缺失时自动造（见 lib/fixture.cjs）。
 // usage: node docs/verify/verify-mask-vs-rect.cjs [url]
 const puppeteer = require('puppeteer-core');
+const path = require('path');
 
 const { BROWSER_PATH: EDGE , launchPatched: _launchPatched } = require('./lib/browser.cjs');
+const { ensureFixture } = require('./lib/fixture.cjs');
 const URL = process.argv[2] || 'http://localhost:3100/';
+const MODEL = 'test-model-asym.ply';
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+ensureFixture({
+    gen: path.join(__dirname, 'gen-test-splat.cjs'),
+    out: path.join(__dirname, '..', '..', 'dist', MODEL),
+    genArgs: ['--asym'],
+    summary: { total: 2000 }
+});
 
 (async () => {
     const browser = await _launchPatched(puppeteer, {
@@ -31,10 +45,10 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         await page.waitForFunction('!!window.scene', { timeout: 60000 });
         await sleep(2000);
 
-        await page.evaluate(async () => {
-            const buf = await (await fetch('./test-model.ply')).arrayBuffer();
-            await window.scene.events.invoke('import', [{ filename: 'test-model.ply', contents: new File([buf], 'test-model.ply') }]);
-        });
+        await page.evaluate(async (m) => {
+            const buf = await (await fetch('./' + m)).arrayBuffer();
+            await window.scene.events.invoke('import', [{ filename: m, contents: new File([buf], m) }]);
+        }, MODEL);
         await page.waitForFunction("window.scene.getElementsByType('splat').length > 0", { timeout: 60000 });
         await sleep(2500);
 
@@ -43,6 +57,11 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
             const scene = window.scene;
             const events = scene.events;
             const splat = scene.getElementsByType('splat')[0];
+            // ⚠️ 必须**钉住模式**：`camera.mode` 是持久化偏好，别的探针跑过环模式后会留在
+            // localStorage 里。环模式下的 rect 走的是"覆盖档 + 看得见表面"（拾取集合），
+            // 与笔画（解析掩码）本来就不同源，比较会假失败（实测 upper 73 vs 57）。
+            // 本套件测的是"竖直翻转导致 mask 与 rect 错位"，与环模式无关。
+            events.fire('camera.setMode', 'centers');
             events.fire('selection.set', splat);
             await sleep(400);
 
@@ -101,7 +120,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
                 end: { x: 0.8, y: Math.min(1, y0 + 0.14) }
             });
 
-            const out = { bands: [] };
+            const out = { bands: [], mode: events.invoke('camera.mode') };
             for (const [name, y] of [['upper', 0.3], ['lower', 0.7]]) {
                 await clear();
                 await events.invoke('select.rect', 'add', rectOf(y));

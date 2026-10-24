@@ -135,9 +135,27 @@ type PickRequest = {
     pointsX?: Int32Array;
     pointsY?: Int32Array;
     validIdx?: Int32Array;
+    /**
+     * rect：true = 额外收集"投影椭圆与矩形相交"的高斯（环模式框选）。
+     * 半径数据来自槽里惰性上传的 `maxRadius`（见 PickRadiusRequest）。
+     */
+    footprint?: boolean;
 };
 
-type Request = SyncRequest | BeginRequest | SelectRequest | PickOpacityRequest | PickRequest;
+/**
+ * 环模式框选用的 **2σ 最大轴世界半径**列（惰性上传，与 opacity 同一套约定：
+ * 只在该功能第一次用到时传一次，`sync`（换数据）时作废）。
+ */
+type PickRadiusRequest = {
+    id: number;
+    type: 'pick-radius';
+    slot: number;
+    gen: number;
+    numSplats: number;
+    maxRadius: Float32Array;
+};
+
+type Request = SyncRequest | BeginRequest | SelectRequest | PickOpacityRequest | PickRequest | PickRadiusRequest;
 
 type Slot = {
     numSplats: number;
@@ -150,6 +168,8 @@ type Slot = {
     opacity: Float32Array | null;
     /** 上传 opacity 那一刻 `data.activated` 的值（cpu-pick 的 alpha 语义开关，与列一起判定新鲜度） */
     opacityActivated: boolean;
+    /** 环模式框选用的 2σ 最大轴世界半径列（惰性上传；`sync`（数据更换）会清掉它） */
+    maxRadius: Float32Array | null;
 };
 
 const slots = new Map<number, Slot>();
@@ -171,8 +191,16 @@ const handleSync = (msg: SyncRequest) => {
         z: msg.z,
         state: null
     };
-    // 整条记录被覆盖：旧数据的 opacity 随之作废（主线程会在下一次深度拾取时重传）
-    slots.set(msg.slot, { numSplats: msg.numSplats, columns, gen: msg.gen, state: null, opacity: null, opacityActivated: false });
+    // 整条记录被覆盖：旧数据的 opacity / maxRadius 随之作废（主线程会在下次用到时重传）
+    slots.set(msg.slot, {
+        numSplats: msg.numSplats,
+        columns,
+        gen: msg.gen,
+        state: null,
+        opacity: null,
+        opacityActivated: false,
+        maxRadius: null
+    });
 };
 
 const handleBegin = (msg: BeginRequest) => {
@@ -250,6 +278,16 @@ const handlePickOpacity = (msg: PickOpacityRequest) => {
     return { ok: true };
 };
 
+const handlePickRadius = (msg: PickRadiusRequest) => {
+    const slot = slots.get(msg.slot);
+    if (!slot || slot.gen > msg.gen || slot.numSplats !== msg.numSplats) {
+        // 槽丢了 / 已被更新的数据覆盖：这份半径列直接丢（主线程没记成功，下次会重传）
+        return { error: 'no-slot' };
+    }
+    slot.maxRadius = msg.maxRadius;
+    return { ok: true };
+};
+
 const handlePick = (msg: PickRequest) => {
     const slot = slots.get(msg.slot);
     if (!slot) {
@@ -281,9 +319,18 @@ const handlePick = (msg: PickRequest) => {
     }
 
     if (msg.mode === 'rect') {
-        const r = cpuPickRect({ ...common, px0: msg.px0 as number, py0: msg.py0 as number, pw: msg.pw as number, ph: msg.ph as number });
-        transfers.push(r.ids.buffer);
-        return { ok: true, ...stateBack, ids: r.ids, tested: r.tested, transfers };
+        const footprint = msg.footprint === true && !!slot.maxRadius;
+        const r = cpuPickRect({
+            ...common,
+            px0: msg.px0 as number,
+            py0: msg.py0 as number,
+            pw: msg.pw as number,
+            ph: msg.ph as number,
+            footprint,
+            maxRadius: footprint ? slot.maxRadius : null
+        });
+        transfers.push(r.ids.buffer, r.coverIds.buffer);
+        return { ok: true, ...stateBack, ids: r.ids, coverIds: r.coverIds, tested: r.tested, transfers };
     }
 
     // 'depths'：先并集包围盒一趟（带 opacity 的深度记账），落空的采样点再逐个退回 nearest
@@ -342,6 +389,11 @@ self.onmessage = (e: MessageEvent<Request>) => {
         if (msg.type === 'pick-opacity') {
             const r: any = handlePickOpacity(msg);
             post({ id: msg.id, type: 'pick-opacity', ...r });
+            return;
+        }
+        if (msg.type === 'pick-radius') {
+            const r: any = handlePickRadius(msg);
+            post({ id: msg.id, type: 'pick-radius', ...r });
             return;
         }
         if (msg.type === 'pick') {

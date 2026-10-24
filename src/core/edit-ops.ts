@@ -417,10 +417,18 @@ class SplatsTransformOp {
      */
     private _affectedRows: number[] = [];
 
-    constructor(options: { splat: Splat, transform: Mat4, paletteMap: Map<number, number> }) {
+    constructor(options: { splat: Splat, transform: Mat4, paletteMap: Map<number, number>, affectedRows?: number[] }) {
         this.splat = options.splat;
         this.transform = options.transform;
         this.paletteMap = options.paletteMap;
+        // 2026-10-20 审查修复（P0-5）：gizmo 拖拽走 `edit.add(..., suppressOp=true)` —— **不调 do()**，
+        // 而 `_affectedRows` 原本只在 do() 里填 ⇒ 拖拽产生的 op 该字段恒为空 ⇒ undo 空转、
+        // 却仍 `free(paletteMap.size)`，释放的槽位还被 transformTexture 引用 ⇒ 下次 alloc 复用
+        // 让已变换的高斯静默跳到无关变换上（正是上面那段注释警告的后果）。
+        // 所以 suppressOp 路径必须在入栈前把受影响行算好传进来。
+        if (options.affectedRows) {
+            this._affectedRows = options.affectedRows.slice();
+        }
     }
 
     async do() {

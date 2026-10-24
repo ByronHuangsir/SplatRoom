@@ -48,3 +48,7 @@ release/
 
 # 打包输出目录（用于绕开被锁的 release/win-unpacked）
 release-new/
+
+# 打包过程的临时/残留目录（改名失败留下的 tmp、asm 残留等）
+release-*tmp*
+release-*unpacked*

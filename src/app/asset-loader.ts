@@ -213,6 +213,14 @@ class AssetLoader {
                         const [lo] = phaseWeight[phase];
                         this.events.fire('progressUpdate', { text: phaseText(phase), progress: lo });
                     }
+                },
+                // 2026-10-20：导入期离群点剔除（只在真的删了点时上报）
+                onOutlierPrune: (info: { numPruned: number; numRows: number; radiusBefore: number; radiusAfter: number }) => {
+                    console.info(
+                        `[import-outlier] 删掉 ${info.numPruned} 个离群点（${(info.numPruned / info.numRows * 100).toFixed(3)}%），` +
+                        `包围盒半径 ${info.radiusBefore} → ${info.radiusAfter}`
+                    );
+                    (globalThis as any).__SPLATROOM_LAST_OUTLIER_PRUNE__ = info;
                 }
             };
 

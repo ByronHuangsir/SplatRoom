@@ -24,11 +24,21 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const { BROWSER_PATH: EDGE , launchPatched: _launchPatched } = require('./lib/browser.cjs');
+const { ensureFixture } = require('./lib/fixture.cjs');
 const URL = process.argv[2] || 'http://localhost:3621/?gpu=webgpu';
 const MODEL = 'floater-biggrid-test.ply';
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-const gen = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'gen-floater-biggrid-splat.cjs'), `dist/${MODEL}`]).toString());
+// 2026-10-15：已有夹具就复用，别每次都派生生成器（见 lib/fixture.cjs）
+// 注意：原来这里传的是**相对路径** `dist/xxx`，依赖 cwd；统一改成绝对路径。
+const gen = ensureFixture({
+    gen: path.join(__dirname, 'gen-floater-biggrid-splat.cjs'),
+    out: path.join(__dirname, '..', '..', 'dist', MODEL),
+    summary: {
+        points: 16050, clumps: 2000, perClump: 8, strays: 50,
+        expectedFloaters: 50, expectedGridPerAxis: 8696
+    }
+});
 
 (async () => {
     const browser = await _launchPatched(puppeteer, { executablePath: EDGE, headless: 'new', args: ['--no-sandbox', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] });

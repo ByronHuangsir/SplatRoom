@@ -1,6 +1,10 @@
 const puppeteer = require('puppeteer-core');
 const { BROWSER_PATH: EDGE , launchPatched: _launchPatched } = require('./lib/browser.cjs');
-const URL = process.argv[2] || 'https://59c60cb96be04e9c8494bfb8ab3639d4.bj10.agentos-app.net/?mode=merge';
+// ⚠️ 2026-10-15：默认地址原来是**线上部署**的 agentos-app.net/?mode=merge，
+//   批量运行器 `run-all-suites.cjs` 一跑就会去打线上环境（既慢又与本地代码无关）。
+//   改成默认本地；要查线上时显式传 URL。
+//   另：本脚本只打印采样结果、不做 PASS/FAIL 断言 ⇒ 批量里判为 UNKNOWN 属正常，需人工看中心像素。
+const URL = process.argv[2] || 'http://localhost:3100/?mode=merge';
 
 (async () => {
   const browser = await _launchPatched(puppeteer, {

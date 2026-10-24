@@ -25,7 +25,7 @@ class GroundWaterPanel extends Container {
     private _progressFill: HTMLElement;
     private _params = {
         tolFactor: 0.01,
-        ghostColorTol: 0.18
+        ghostColorTol: 0.102
     };
 
     constructor(events: Events, args: ContainerArgs = {}) {

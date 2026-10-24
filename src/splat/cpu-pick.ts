@@ -18,6 +18,12 @@
  * 已知简化（写清楚，免得被当成 bug）：**用高斯中心点**判定覆盖，不铺开它的投影椭圆。
  * 对 ring 模式（"只选表面"要的是"这一片像素上最前的那些高斯"这个**集合**）足够；
  * 对超大高斯（中心在框外、却盖住框内）会少算——要更准就得铺椭圆，代价是 O(覆盖像素数)。
+ *
+ * ⚠️ 2026-10-22：上面这条"会少算"已经**变成用户报障**了（环模式框选，几个大球明明盖住框内，
+ * 却一个都选不中——因为它们中心在框外）。解法不是铺椭圆（O(覆盖像素数)，20M 上不可行），
+ * 而是 `footprint` 模式：额外做一次**圆-矩形相交**判定（圆的半径 = 该高斯的 2σ 最大轴屏半径，
+ * 与渲染的 2σ 截断、环带同源），把"投影盖住框"的高斯也收进 `coverIds`。
+ * 这个判定是**每高斯 O(1)**（不写像素），所以代价仍是一趟 O(n) —— 与原来的拾取同阶。
  */
 
 export type CpuPickParams = {
@@ -50,6 +56,16 @@ export type CpuPickParams = {
     py0: number;
     pw: number;
     ph: number;
+    /**
+     * true = 额外收集"**投影椭圆与矩形相交**"的高斯（环模式框选）。
+     * 需要同时给 `maxRadius`；不给就退化成原来的"只看中心点"。
+     */
+    footprint?: boolean;
+    /**
+     * 每高斯的 **2σ 最大轴世界半径**（= 2 × exp(max(scale))），footprint 模式必填。
+     * 调用方按 scale 列对象身份缓存，避免每次重算（见 editor.ts 的 getMaxScales）。
+     */
+    maxRadius?: Float32Array | null;
 };
 
 export type CpuPickResult = {
@@ -65,6 +81,8 @@ export type CpuPickResult = {
     normalizedDepth: Float32Array;
     /** 参与测试的高斯数（诊断） */
     tested: number;
+    /** footprint 模式下"投影盖住矩形、但中心不在矩形内"的高斯 id（去重前，升序） */
+    coverIds: Uint32Array;
 };
 
 export const cpuPickRect = (params: CpuPickParams): CpuPickResult => {
@@ -92,6 +110,15 @@ export const cpuPickRect = (params: CpuPickParams): CpuPickResult => {
     const y0 = py0;
     const x1 = px0 + pw;
     const y1 = py0 + ph;
+
+    // footprint 模式（环模式框选）：额外收"投影盖住框、中心在框外"的高斯
+    const footprint = params.footprint === true && !!params.maxRadius;
+    const maxRadius = params.maxRadius;
+    const focalPx = 0.5 * height * p[5];
+    // 候选记账：id / 深度 / 屏幕中心与半径（第二阶段的粗 z-buffer 用）
+    const candId: number[] = [];
+    const candDepth: number[] = [];
+    const candGeo: number[] = [];   // 每候选 3 个数：sx, sy, rPx
 
     let tested = 0;
 
@@ -123,13 +150,35 @@ export const cpuPickRect = (params: CpuPickParams): CpuPickResult => {
         const cy = p[1] * vx + p[5] * vy + p[9] * vz + p[13];
         const ndcX = cx / cw;
         const ndcY = cy / cw;
-        if (ndcX < -1 || ndcX > 1 || ndcY < -1 || ndcY > 1) {
-            continue;
-        }
 
         // NDC -> 像素：x 向右、y 向下（WebGPU 渲染目标行 0 = 顶部，与 picker 的读回映射一致）
         const sx = (ndcX * 0.5 + 0.5) * width;
         const sy = (0.5 - ndcY * 0.5) * height;
+
+        // ① footprint 档（环模式框选）：**圆-矩形相交**判"这个高斯的投影盖住了框"。
+        //    注意放在"中心必须在画面内"之前 —— 中心在框外、甚至在画面外的大高斯，只要投影
+        //    半径够大就应当算命中（用户报障的正是这种：几个大球盖住框，中心却在框外）。
+        //    半径口径 = 2σ 最大轴（与渲染的 2σ 截断、环模式的环带同源）。
+        if (footprint && maxRadius) {
+            const rPx = maxRadius[i] * focalPx / cw;
+            // 半径可以是亚微米级（超小/超远的高斯）：仍然要当候选 —— 只要中心在框内，
+            // 它就是"框住的东西"，交给下面的可见性判定（此时覆盖半径约等于 0，只占自己那一格）。
+            if (rPx >= 0 && Number.isFinite(rPx)) {
+                const ddx = sx < x0 ? x0 - sx : (sx > x1 ? sx - x1 : 0);
+                const ddy = sy < y0 ? y0 - sy : (sy > y1 ? sy - y1 : 0);
+                if (ddx * ddx + ddy * ddy <= rPx * rPx) {
+                    candId.push(i);
+                    candDepth.push(cw);
+                    candGeo.push(sx, sy, rPx);
+                }
+            }
+        }
+
+        // 中心必须在画面内 —— 这一条只管下面"写像素"的那部分
+        if (ndcX < -1 || ndcX > 1 || ndcY < -1 || ndcY > 1) {
+            continue;
+        }
+
         const ix = Math.floor(sx);
         const iy = Math.floor(sy);
 
@@ -180,7 +229,85 @@ export const cpuPickRect = (params: CpuPickParams): CpuPickResult => {
         }
     }
 
-    return { ids, depth, normalizedDepth, tested };
+    // ===== 阶段二（footprint）：粗粒度 z-buffer 判"这个高斯在框里**看得见**吗" =====
+    //
+    // 为什么不能直接全收：那等于"穿透选择" —— 被前墙挡住的整面后墙也会被选中，
+    // 违反用户的第 1 条规则（近处先选中）。而逐像素 z-buffer 是 O(覆盖像素数)，不可行，
+    // 所以用 ≤48×48 的格子：先按**圆盘**覆盖把每个候选的深度铺进格子取 min，再保留
+    // "在某一格里就是最近那个"的候选。格子上限 48 而不是 32：实测 32（CELL=4px）时
+    // 120×100 的框里 110 个前表面真值会漏 2 个（格子内被旁边更近的高斯压掉），48 就干净了。
+    //
+    // ⚠️ 必须用**圆盘**、不能用包围盒：巨高斯的包围盒是整个框，逐格都会被"别处更近的东西"
+    // 压掉 —— 实测那样会把 494 个覆盖候选只剩 19 个（用户要的大球全丢）。按圆盘判，
+    // 大球自己所在的那片格子就是它最近，于是被正确保留。
+    const cover: number[] = [];
+    if (footprint && candId.length) {
+        const CELL = Math.max(2, Math.ceil(Math.max(pw, ph) / 48));
+        const gw = Math.max(1, Math.ceil(pw / CELL));
+        const gh = Math.max(1, Math.ceil(ph / CELL));
+        const cellMin = new Float32Array(gw * gh).fill(Infinity);
+        const halfDiag = CELL * 0.7072;   // 格子中心判定的宽容（半对角）
+        const n2 = candId.length;
+        const gx0 = new Int32Array(n2);
+        const gx1 = new Int32Array(n2);
+        const gy0 = new Int32Array(n2);
+        const gy1 = new Int32Array(n2);
+        const clampX = (v: number) => Math.max(0, Math.min(gw - 1, Math.floor((v - x0) / CELL)));
+        const clampY = (v: number) => Math.max(0, Math.min(gh - 1, Math.floor((v - y0) / CELL)));
+        for (let c = 0; c < n2; c++) {
+            const sx = candGeo[c * 3], sy = candGeo[c * 3 + 1], r = candGeo[c * 3 + 2];
+            gx0[c] = clampX(sx - r);
+            gx1[c] = clampX(sx + r);
+            gy0[c] = clampY(sy - r);
+            gy1[c] = clampY(sy + r);
+        }
+        // 铺：每个候选把自己圆心附近的格子按深度取 min
+        for (let c = 0; c < n2; c++) {
+            const sx = candGeo[c * 3], sy = candGeo[c * 3 + 1], r = candGeo[c * 3 + 2];
+            const d = candDepth[c];
+            const rr = (r + halfDiag) * (r + halfDiag);
+            for (let gy = gy0[c]; gy <= gy1[c]; gy++) {
+                const cy = y0 + (gy + 0.5) * CELL - sy;
+                const row = gy * gw;
+                for (let gx = gx0[c]; gx <= gx1[c]; gx++) {
+                    const cx = x0 + (gx + 0.5) * CELL - sx;
+                    if (cx * cx + cy * cy > rr) {
+                        continue;
+                    }
+                    const k = row + gx;
+                    if (d < cellMin[k]) {
+                        cellMin[k] = d;
+                    }
+                }
+            }
+        }
+        // 选：在它覆盖的任一格里，它就是最近的那个（1e-3 相对容差，同表面上相邻高斯差远小于它）
+        for (let c = 0; c < n2; c++) {
+            const sx = candGeo[c * 3], sy = candGeo[c * 3 + 1], r = candGeo[c * 3 + 2];
+            const d = candDepth[c];
+            const rr = (r + halfDiag) * (r + halfDiag);
+            let visible = false;
+            for (let gy = gy0[c]; gy <= gy1[c] && !visible; gy++) {
+                const cy = y0 + (gy + 0.5) * CELL - sy;
+                const row = gy * gw;
+                for (let gx = gx0[c]; gx <= gx1[c]; gx++) {
+                    const cx = x0 + (gx + 0.5) * CELL - sx;
+                    if (cx * cx + cy * cy > rr) {
+                        continue;
+                    }
+                    if (d <= cellMin[row + gx] * 1.02) {
+                        visible = true;
+                        break;
+                    }
+                }
+            }
+            if (visible) {
+                cover.push(candId[c]);
+            }
+        }
+    }
+
+    return { ids, depth, normalizedDepth, tested, coverIds: Uint32Array.from(cover) };
 };
 
 /**

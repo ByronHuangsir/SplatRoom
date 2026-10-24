@@ -1238,6 +1238,15 @@ class Camera extends Element {
         return this.picker.readIds(x, y, width, height);
     }
 
+    /**
+     * 环模式框选专用：除了每像素最前表面，还收"**投影椭圆与矩形相交**"的高斯
+     * （中心在框外、却盖住框的大高斯 —— 只按中心点判会整片漏掉，用户报障）。
+     * 返回去重后的 id 列表；主线程/worker 都走同一份 `cpu-pick.ts`。
+     */
+    pickRectFootprint(x: number, y: number, width: number, height: number) {
+        return this.picker.readIdsFootprint(x, y, width, height);
+    }
+
     // render the depth pass (front-most surface depth per pixel), used by the
     // sphere brush and by the screen selections' depth thickness
     depthPrep(splat: Splat) {

@@ -22,6 +22,7 @@ import { GSplatData } from 'playcanvas';
 import { permuteColumnsInPlace, sortMortonColumnsFast } from './morton-fast';
 import { makeStridedSource } from './strided-source';
 import { importBudget, type DeviceFacts, type ImportBudget } from '../../core/splat-tier';
+import { pruneOutliers } from '../outlier-prune';
 
 type LoadResult = {
     gsplatData: GSplatData;
@@ -48,6 +49,13 @@ type LoadOptions = {
     onPhase?: (phase: string, ms: number) => void;
     /** M3-2：worker 全程进度上报（phase: 'materialize' | 'permute'，fraction 0..1） */
     onLoadProgress?: (phase: string, fraction: number) => void;
+    /** 2026-10-20：导入期离群点剔除上报（只在真的删了点时调用） */
+    onOutlierPrune?: (info: {
+        numPruned: number;
+        numRows: number;
+        radiusBefore: number;
+        radiusAfter: number;
+    }) => void;
     /** 强制不抽稀（探针/回归对照：`window.__SPLATROOM_IMPORT_FULL__ = true`） */
     ignoreBudget?: boolean;
 };
@@ -192,6 +200,25 @@ const materializeFirst = async (
         }
 
         const table = await materializeToDataTable(single, pool);
+
+        // 2026-10-20：导入期离群点剔除（与 worker 路径共用同一实现，保持两条路径逐字节一致）。
+        // 极少数漂移点能把 AABB 撑大几十倍，连带把取景、LOD 距离判据、sceneRadius 一起带偏。
+        if ((globalThis as any).__SPLATROOM_OUTLIER_PRUNE__ !== false && (table as any).columns?.length) {
+            try {
+                const cols = (table as any).columns.map((c: any) => ({ name: c.name, data: c.data }));
+                const pruned = pruneOutliers(cols, (table as any).numRows);
+                if (pruned.numPruned > 0) {
+                    for (let i = 0; i < (table as any).columns.length; i++) {
+                        (table as any).columns[i].data = cols[i].data;
+                    }
+                    (table as any).numRows = pruned.numRows;
+                    options?.onOutlierPrune?.(pruned);
+                }
+            } catch {
+                // 剔除失败不影响导入（退化为不剔除）
+            }
+        }
+
         return { table, reduction };
     } finally {
         for (const s of sources) {

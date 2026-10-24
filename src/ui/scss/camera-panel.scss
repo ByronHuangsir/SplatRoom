@@ -164,6 +164,33 @@
         background-color: $bcg-dark;
     }
 
+    // 数值框下限（2026-10-21 用户报"数值窗口内的值被挤压看不见"）：
+    // pcui 的 SliderInput 内部是「数值框 : 滑块 = 1 : 3」按比例分配，行只有 260px 时
+    // 数值框会塌到 **23px**（左右 padding 各 6px，只剩 11px 内容宽）⇒ "15" / "1.0x" 被裁。
+    // 固定成 46px（足够 5 个字符），滑块剩下的部分仍 ≥ 40px，可正常拖动。
+    .camera-panel-fov-slider,
+    .camera-panel-speed-slider {
+        min-width: 0;                       // 允许自身收缩，别把右邻（速度标签）挤出面板
+
+        > .pcui-numeric-input {
+            flex: 0 0 46px;
+            width: 46px;
+            min-width: 46px;
+
+            > input {
+                width: 100%;
+                min-width: 0;
+                padding: 0 2px;
+                text-align: center;
+            }
+        }
+
+        > .pcui-slider-container {
+            flex: 1 1 40px;
+            min-width: 40px;
+        }
+    }
+
     .camera-panel-speed-value {
         width: 38px;
         flex-shrink: 0;

@@ -120,12 +120,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             expandedBand > baseBand,
             `band width ${baseBand} -> ${expandedBand} px`);
 
-        // ---- 2. the very first small INWARD move must still shrink ----
-        await dragBlock('x', 'low', 20);
+        // ---- 2. dragging 左 back INWARD must shrink it again ----
+        // ⚠️ 2026-10-15 判据修正：原来这里只内拖 20 px 就断言"必须变少"，但上一步是**外拖 70 px**，
+        //   净外扩仍有 50 px ⇒ 选中数本就不该低于 expanded（实测 51 -> 51，模型在 X 上很稀疏，
+        //   70 px 外扩才多 1 个点）。要测"内拖生效"就得拖**超过**刚才的外扩量。
+        await dragBlock('x', 'low', 90);
         const shrunk = await selected();
-        check('the first small INWARD move already shrinks the selection',
-            shrunk < expanded,
-            `selected ${expanded} -> ${shrunk} after dragging 左 inward by 20 px`);
+        check('dragging 左 INWARD past the outward offset shrinks the selection again',
+            shrunk < expanded && shrunk <= base,
+            `selected ${base}(box) -> ${expanded}(out 70px) -> ${shrunk}(back in 90px)`);
 
         // ---- 3. the same two-way behaviour on the depth axis ----
         // Depth outward has nothing to add: 0..100 IS the model's own depth range

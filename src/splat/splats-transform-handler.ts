@@ -175,11 +175,27 @@ class SplatsTransformHandler implements TransformHandler {
     async end() {
         const { splat, transform, paletteMap } = this;
 
+        // 2026-10-20 审查修复（P0-5）：`edit.add(..., suppressOp=true)` 会**跳过 do()**，
+        // 而 `_affectedRows` 原本只在 do() 里填 ⇒ 拖拽产生的 op 该字段恒为空 ⇒ undo 空转、
+        // 却仍 `free(paletteMap.size)` ⇒ 释放的槽位还被 transformTexture 引用，下次 alloc
+        // 复用后已变换的高斯会静默跳到无关变换上。所以受影响行必须**在这里**算好传进去。
+        // 判据与 `SplatsTransformOp.do()` 逐字一致。
+        const state0 = splat.splatData.getProp('state') as Uint8Array;
+        const idx0 = splat.transformTexture.lock() as Uint16Array;
+        const affectedRows: number[] = [];
+        for (let i = 0; i < state0.length; ++i) {
+            if (state0[i] === State.selected && paletteMap.has(idx0[i])) {
+                affectedRows.push(i);
+            }
+        }
+        splat.transformTexture.unlock();
+
         // create op for splat transform (already applied to GPU during update())
         const top = new SplatsTransformOp({
             splat,
             transform: transform.clone(),
-            paletteMap: new Map(paletteMap)
+            paletteMap: new Map(paletteMap),
+            affectedRows
         });
 
         // create op for pivot placement

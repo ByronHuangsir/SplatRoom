@@ -66,11 +66,21 @@ class MotionQuality {
      * "要不要降级"里那条**运动帧**判据的倍数：运动帧峰值 > `budgetMs * movingEngageFactor`
      * 就武装降级（`_autoEngaged = true`），即使静止帧很便宜。
      *
-     * 取 1.15（≈ 38ms / 26fps）：比杠杆的 1.05 步进线高一点，这样"因为运动帧超预算而武装"
-     * 之后，杠杆确实能把帧时间压回预算内（否则会出现"武装了但每一步都判定富余"的空转）。
-     * 见 `update()` 里关于"为什么必须看运动帧"的说明。
+     * ⚠️ 2026-10-21 从 1.15 抬到 **1.8**（≈ 59 ms / 17fps）。原来是 1.15（≈38ms），
+     * 一次 40 ms 的尖峰就会武装 —— 实测用户机器的"旋转时突然色调变化"正是它：
+     *   ① 本机强制降级（`forceMovingGpuMs=45`）复现出 mc 3→384→1500、renderScale 1→0.7→0.5，
+     *      mean 119→36.9（−69%）、p90 184→75；
+     *   ② 这个 5M 毛绒模型的贡献剔除代价极大（固定机位实测：mc=100 → mean −7.1、
+     *      mc=800 → −32.2、mc=1500 → −50.9），而松手瞬间 `_contribution` 直接回 3 ⇒ **单帧回弹**；
+     *   ③ 用户是 1918×1026 的 Electron、录屏稳定 30fps（33ms），说明帧时间就在预算线上抖，
+     *      于是 controller 反复 engage / release，画面跟着在 mc=3 与 mc≈800 之间跳。
+     *
+     * 判断依据改成"**真的卡**才降"：预算 33 ms 的 1.8 倍 ≈ 59 ms（17fps）。在这个门槛之下
+     * 宁可掉几帧也不动画面 —— 观感优先（用户基线：SuperSplat 3.3.0 在同一个模型上旋转没有
+     * 这种变化，因为它没有这套降级）。真正掉到 17fps 以下时杠杆照旧生效。
+     * 上限仍由 `budgetMs * 1.05` 的步进线控制（1.8 > 1.05，不会空转）。
      */
-    movingEngageFactor = 1.15;
+    movingEngageFactor = 1.8;
 
     /**
      * Minimum interval between two level changes (ms). Deliberately far slower than upstream's 50 ms:

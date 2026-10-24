@@ -85,6 +85,13 @@ class RangeSlider {
 
     private handles: Record<HandleName, HTMLDivElement>;
 
+    /**
+     * "外扩段"（翅膀）：core 之外、outer 之内的那一段。**更细更淡**地画在橙带同一水平线上，
+     * 让"往外推过的距离"看得见 —— 否则滑块钉在 20% / 80%、带被 46px 宽的方块遮住，
+     * 小幅扩边（< 半个块宽）在画面上完全没反馈（2026-10-22 用户反馈）。
+     */
+    private wings: Record<'low' | 'high', HTMLDivElement>;
+
     private min: number;
 
     private max: number;
@@ -105,6 +112,9 @@ class RangeSlider {
     /** 被拖的滑块在轨道上的临时位置（比例），松手就回 HOME */
     private dragFraction: number | null = null;
 
+    /** 手势起点快照（core + outer）。往外推/往里收都从它算，保证拖动过程中每一步都幂等 */
+    private dragGrab: RangeValue | null = null;
+
     // 值 -> 轨道的窗口（拖动期间冻结）
     private view = { min: 0, max: 100 };
 
@@ -123,6 +133,7 @@ class RangeSlider {
         this.blocks = {} as Record<'low' | 'high', HTMLDivElement>;
         this.labels = {} as Record<'low' | 'high', Label>;
         this.handles = {} as Record<HandleName, HTMLDivElement>;
+        this.wings = {} as Record<'low' | 'high', HTMLDivElement>;
 
         const makeBlock = (side: HandleName, key: string) => {
             const block = document.createElement('div');
@@ -148,10 +159,17 @@ class RangeSlider {
             handle.tabIndex = 0;
             handle.title = i18n.t('select-toolbar.rangeHandleHint');
             this.handles[name] = handle;
+
+            const wing = document.createElement('div');
+            wing.classList.add('select-range-wing', `select-range-wing-${name}`);
+            this.wings[name] = wing;
         }
 
-        // paint order: rail, the selected band, the two labelled blocks, then the grips
+        // paint order: rail, the two faded "wings" (outer beyond core), the selected band,
+        // the two labelled blocks, then the grips
+        track.appendChild(this.wings.low);
         track.appendChild(core);
+        track.appendChild(this.wings.high);
         track.appendChild(this.blocks.low);
         track.appendChild(this.blocks.high);
         track.appendChild(this.handles.low);
@@ -181,6 +199,9 @@ class RangeSlider {
             this.dragView = { ...this.view };
             this.dragGrabX = e.clientX;
             this.dragGrabValue = this._value[name];
+            // 整个手势的**基点快照**：往外推以 outer 为基线（否则已有外扩段时第一下会跳），
+            // 往内推以 core 为基线（这样"先收外扩段、再收 core"的分配每帧都从同一个原点算，幂等）
+            this.dragGrab = { ...this._value };
             this.dragFraction = name === 'low' ? HOME_LOW : HOME_HIGH;
             track.setPointerCapture(e.pointerId);
             this.handles[name].classList.add('dragging');
@@ -197,6 +218,14 @@ class RangeSlider {
             if (!this.dragging) {
                 return;
             }
+            // 自愈（2026-10-21 夜，用户报"滑块回不到原位、之后滚轮缩放就混乱"）：
+            // 如果按键已经全部松开却还在收 pointermove（pointerup 丢失 / 滚轮缩放把捕获抢走），
+            // 原来会把**悬停**当成拖拽继续改选区 —— 手柄钉在最后位置、选区随鼠标乱跳，
+            // 再滚轮缩放就彻底乱套。这里就地收尾，下一次移动恢复正常。
+            if (e.pointerType === 'mouse' && e.buttons === 0) {
+                this.clearDragState();
+                return;
+            }
             const rect = this.trackRect();
             if (rect.width <= 0) {
                 return;
@@ -205,7 +234,13 @@ class RangeSlider {
             // 值按非线性手感走（越远越快）；滑块本身 1:1 跟手，但停在轨道里不会跑出去。
             // 方向决定语义：背离抓取点（近端向左 / 远端向右）= 向外扩边，朝抓取点 = 向内收芯。
             const expand = this.dragging === 'low' ? dx < 0 : dx > 0;
-            this.setHandle(this.dragging, this.dragGrabValue + nudge(dx), expand);
+            // 推杆推的是**同一条线**（起点取 outer 的外沿），只是方向不同：
+            //   往外 → 线往外走，只拉长外扩段（core 钉住）；
+            //   往内 → 线往内走，先收外扩段，越过 core 之后才带着 core 一起收。
+            // 这样"外扩多少、就要收多少"完全对称，且每帧都从手势起点快照算（幂等）。
+            const grab = this.dragGrab;
+            const grabLine = grab ? (this.dragging === 'low' ? grab.outerLow : grab.outerHigh) : this.dragGrabValue;
+            this.setHandle(this.dragging, grabLine + nudge(dx), expand, grab ?? undefined);
             const home = this.dragging === 'low' ? HOME_LOW : HOME_HIGH;
             this.dragFraction = clamp(home + dx / rect.width, 0, 1);
             this.render();
@@ -213,16 +248,8 @@ class RangeSlider {
 
         const endDrag = (e: PointerEvent) => {
             if (this.dragging) {
-                const name = this.dragging;
-                this.dragging = null;
-                // 松手：丢掉冻结的窗口，轨道按新选区重排 -> 两个滑块回到固定位置
-                this.dragView = null;
-                this.dragFraction = null;
-                this.render();
-                this.handles[name].classList.remove('dragging');
-                this.blocks.low.classList.remove('dragging');
-                this.blocks.high.classList.remove('dragging');
-                if (track.hasPointerCapture(e.pointerId)) {
+                this.clearDragState();
+                if (e && typeof e.pointerId === 'number' && track.hasPointerCapture(e.pointerId)) {
                     track.releasePointerCapture(e.pointerId);
                 }
             }
@@ -230,6 +257,16 @@ class RangeSlider {
 
         track.addEventListener('pointerup', endDrag);
         track.addEventListener('pointercancel', endDrag);
+        // 捕获被浏览器/别处抢走时同样要收尾（否则 dragging 永远留着 -> 手柄钉住）
+        track.addEventListener('lostpointercapture', endDrag);
+
+        // 兜底（2026-10-21，用户报"滑块不退回"）：指针在轨道外抬起 / 捕获丢失 / 窗口失焦时，
+        // track 上的 pointerup 可能收不到 —— `dragging` 与 `dragFraction` 就会永远留着，手柄
+        // 钉在拖动位置、之后任何 render 都不再回固定位。窗口级监听做最后一道清理。
+        const cancelDrag = () => this.clearDragState();
+        window.addEventListener('pointerup', cancelDrag, true);
+        window.addEventListener('pointercancel', cancelDrag, true);
+        window.addEventListener('blur', cancelDrag);
 
         for (const name of HANDLES) {
             this.handles[name].addEventListener('keydown', (e: KeyboardEvent) => {
@@ -239,13 +276,24 @@ class RangeSlider {
                 e.preventDefault();
                 e.stopPropagation();
                 const step = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : STEP);
-                this.setHandle(name, this._value[name] + step);
+                // 基线取 outer 的外沿（有外扩段时）：这样 ← 是继续往外扩、→ 是先把外扩段收回来，
+                // 与鼠标推杆的语义一致；没有外扩段时 outer == core，行为与以前完全相同。
+                const cur = this._value;
+                const base = name === 'low' ? cur.outerLow : cur.outerHigh;
+                this.setHandle(name, base + step);
             });
         }
     }
 
     /** 外部写值（手势/复位回写），不回调 onChange。 */
     set value(value: RangeValue) {
+        // ⚠️ 2026-10-21 教训：这里**绝不能**解除拖动状态。
+        // 拖动中 `setHandle` → onChange → editor 应用选区 → 回发 `selection.depthRange` →
+        // `selection-depth-bar.sync()` 调 `slider.value = …`。之前在这里把 `dragging` 清掉，
+        // 于是"按下后移动一下就再也拖不动"（用户报"几个滑块都动不了了"）。
+        // 拖动中被外部回写是**常态**（同步的是同一个值），保留 dragging / dragView / dragFraction。
+        // 真正需要兜底的是"指针在轨道外抬起 / 捕获丢失"——那由窗口级监听与
+        // `lostpointercapture` 负责（见上面的 cancelDrag）。
         this.commit(value, false);
     }
 
@@ -302,35 +350,41 @@ class RangeSlider {
      *   • **向内**：沿用原来的行为（core 与 outer 一起收，margin 保持）⇒ 收缩语义、含"首个小平移
      *     就能看到变化"的手感完全不变。
      */
-    private setHandle(name: HandleName, rawValue: number, expand = false) {
+    private setHandle(name: HandleName, rawValue: number, expand = false, grab?: RangeValue) {
         const limitMin = Math.min(this.min, this.max);
         const limitMax = Math.max(this.min, this.max);
         const value = clamp(snap(rawValue), limitMin, limitMax);
         const next = { ...this._value };
-        const marginLow = next.low - next.outerLow;
-        const marginHigh = next.outerHigh - next.high;
 
         if (name === 'low') {
             if (expand) {
-                // 向外：只扩 outer（core 不动）
+                // 向外：只扩 outer（core 不动）⇒ 带长出"翅膀"
                 next.outerLow = Math.max(limitMin, Math.min(value, next.low));
             } else {
-                next.low = value;
+                // 向内：**先收外扩段、收干净了才收 core**（2026-10-22）。
+                // 为什么：往外推只长 outer，如果往内推时 margin 原样保留（旧行为），那条"带"永远收不掉
+                // ⇒ 选区缩不干净、带永远比滑块宽，只能靠"重置"清。现在把推杆当成**一条线**：
+                // 线从 outer 外沿出发往里走，碰到 core 之前只收外扩段，越过之后 core 与 outer 同步走。
+                // 基点用抓取快照（grab），否则每帧都基于已经改过的值二次分配，会越收越多。
+                const coreBase = grab ? grab.low : next.low;
+                next.low = Math.max(coreBase, value);
                 if (next.low > next.high - MIN_THICKNESS) {
                     next.high = Math.min(limitMax, next.low + MIN_THICKNESS);
                 }
-                next.outerLow = Math.max(limitMin, next.low - marginLow);
+                next.outerLow = Math.max(limitMin, Math.min(value, next.low));
                 next.outerHigh = Math.max(next.outerHigh, next.high);
             }
         } else if (expand) {
             // 向外：只扩 outer（core 不动）
             next.outerHigh = Math.min(limitMax, Math.max(value, next.high));
         } else {
-            next.high = value;
+            // 向内：先收外扩段、再收 core（同 low 侧，见上面的说明：线从 outer 外沿往里走）
+            const coreBase = grab ? grab.high : next.high;
+            next.high = Math.min(coreBase, value);
             if (next.high < next.low + MIN_THICKNESS) {
                 next.low = Math.max(limitMin, next.high - MIN_THICKNESS);
             }
-            next.outerHigh = Math.min(limitMax, next.high + marginHigh);
+            next.outerHigh = Math.min(limitMax, Math.max(value, next.high));
             next.outerLow = Math.min(next.outerLow, next.low);
         }
 
@@ -375,6 +429,29 @@ class RangeSlider {
         }
     }
 
+    /**
+     * 清掉拖动/冻结状态并重绘。
+     *
+     * 三条路径共用：正常松手之外的「捕获丢失」「按键已经松开却还在收 pointermove」——
+     * 后两者若不清，`dragging` 会留到下一次交互：手柄钉在最后位置，而且**悬停**会被当成
+     * 拖拽继续改选区（用户报"回不到原位、之后滚轮缩放就混乱"）。
+     */
+    private clearDragState() {
+        if (!this.dragging) {
+            return;
+        }
+        this.dragging = null;
+        this.dragView = null;
+        this.dragFraction = null;
+        this.dragGrab = null;
+        for (const name of HANDLES) {
+            this.handles[name].classList.remove('dragging');
+        }
+        this.blocks.low.classList.remove('dragging');
+        this.blocks.high.classList.remove('dragging');
+        this.render();
+    }
+
     private render() {
         if (this.dragView) {
             this.view = { ...this.dragView };
@@ -383,31 +460,41 @@ class RangeSlider {
         }
 
         // 选中带按 **outer** 画：向外扩边时带要跟着长出来（否则用户看不到"扩展"这件事发生了），
-        // 收芯时 outer 跟着 core 一起收，看起来与以前完全一致。
-        const { outerLow, outerHigh } = this._value;
+        // 收芯时先收外扩段、再收 core（见 setHandle），看起来与以前完全一致。
+        const { low, high, outerLow, outerHigh } = this._value;
         const width = this.trackWidth();
         const blockWidth = this.blockWidth();
         const half = blockWidth / 2;
 
-        // 停靠位置：没拖动时两个滑块钉在 HOME；拖动时被拖的那个跟着指针（夹在轨道里）
-        let lowFraction = this.fractionOf(outerLow);
-        let highFraction = this.fractionOf(outerHigh);
-        if (this.dragging === 'low' && this.dragFraction !== null) {
-            lowFraction = this.dragFraction;
-        }
-        if (this.dragging === 'high' && this.dragFraction !== null) {
-            highFraction = this.dragFraction;
-        }
-        lowFraction = clamp(lowFraction, 0, 1);
-        highFraction = clamp(highFraction, 0, 1);
+        // --- 滑块停靠位置：**永远 HOME**（只有被按住的那个跟着指针） ---
+        //
+        // ⚠️ 2026-10-22 修（用户第二次报"滑块不回到原位"，附截图三行滑块各停在不同位置）：
+        // 2026-09-21 给推杆加"向外 = 扩边 / 向内 = 收芯"双语义后，向外推**只动 outer**（core 钉住），
+        // 而这里原来用 `fractionOf(outer*)` 定位滑块 —— 窗口却是按 **core** 算的（computeView）⇒
+        // outer ≠ core 时滑块就停在推到的位置、**再也不回 HOME**，三行各扩各的 ⇒ 各停一处。
+        // 之前的回归探针只往内推（contract 时 outer 跟着 core 走）所以一直"通过"，漏掉了扩边这条路径。
+        // 现在：滑块只认 HOME / dragFraction；**值只体现在选中带上**（扩边时带会伸出滑块外侧当"翅膀"）。
+        const draggingLow = this.dragging === 'low' && this.dragFraction !== null;
+        const draggingHigh = this.dragging === 'high' && this.dragFraction !== null;
+        let blockLow = draggingLow ? (this.dragFraction as number) : HOME_LOW;
+        let blockHigh = draggingHigh ? (this.dragFraction as number) : HOME_HIGH;
 
-        const lowPx = lowFraction * width;
-        const highPx = highFraction * width;
-        const from = Math.min(lowPx, highPx);
-        const to = Math.max(lowPx, highPx);
+        // 选中带按 **outer** 画（扩边时要能看见），被按住的那一端 1:1 跟手（拖动全程 1:1 的既有手感）
+        let bandLow = draggingLow ? (this.dragFraction as number) : this.fractionOf(outerLow);
+        let bandHigh = draggingHigh ? (this.dragFraction as number) : this.fractionOf(outerHigh);
 
-        this.core.style.left = `${from}px`;
-        this.core.style.width = `${Math.max(0, to - from)}px`;
+        blockLow = clamp(blockLow, 0, 1);
+        blockHigh = clamp(blockHigh, 0, 1);
+        bandLow = clamp(bandLow, 0, 1);
+        bandHigh = clamp(bandHigh, 0, 1);
+
+        const lowPx = blockLow * width;
+        const highPx = blockHigh * width;
+        const bandFrom = Math.min(bandLow, bandHigh) * width;
+        const bandTo = Math.max(bandLow, bandHigh) * width;
+
+        this.core.style.left = `${bandFrom}px`;
+        this.core.style.width = `${Math.max(0, bandTo - bandFrom)}px`;
 
         this.blocks.low.style.left = `${lowPx - half}px`;
         this.blocks.low.style.width = `${blockWidth}px`;
@@ -418,6 +505,36 @@ class RangeSlider {
         this.handles.low.style.width = `${blockWidth}px`;
         this.handles.high.style.left = `${highPx - half}px`;
         this.handles.high.style.width = `${blockWidth}px`;
+
+        // --- 外扩段（翅膀）：core 之外、outer 之内的部分，用更细更淡的一条画出来 ---
+        //
+        // 为什么需要它：滑块钉在 20% / 80%，方块宽约 46px（= 轨道的 ~10%）。扩边量小于半个块宽时，
+        // 带伸出去的那一点点**整个躲在方块下面** ⇒ 用户推了但画面毫无变化（2026-10-22 用户反馈）。
+        // 这里把 core 与 outer 的差单独画一条淡色细线，并且在**块的上方**露出 1px 边线，小幅扩边也有反馈。
+        const coreLow = clamp(this.fractionOf(low), 0, 1);
+        const coreHigh = clamp(this.fractionOf(high), 0, 1);
+        // 拖动中"被按住的那一端"跟手，另一端取 core：翅膀区间永远介于 pointer 与 core 之间，恒非负
+        const edgeLow = clamp(draggingLow ? (this.dragFraction as number) : this.fractionOf(outerLow), 0, 1);
+        const edgeHigh = clamp(draggingHigh ? (this.dragFraction as number) : this.fractionOf(outerHigh), 0, 1);
+        const wingLowFrom = Math.min(edgeLow, coreLow);
+        const wingLowW = Math.max(0, (coreLow - edgeLow) * width);
+        const wingHighW = Math.max(0, (edgeHigh - coreHigh) * width);
+
+        this.wings.low.style.left = `${wingLowFrom * width}px`;
+        this.wings.low.style.width = `${wingLowW}px`;
+        this.wings.low.classList.toggle('visible', wingLowW > 0.5);
+        this.wings.high.style.left = `${coreHigh * width}px`;
+        this.wings.high.style.width = `${wingHighW}px`;
+        this.wings.high.classList.toggle('visible', wingHighW > 0.5);
+
+        // 滑块上的"已外扩"标记：即使翅膀被方块挡住，也能从块的描边看出外扩还在；
+        // 小舌的长度随外扩量增长（3px → 22px），所以"还扩着多少"也有个粗读。
+        const wingEps = 1e-6;
+        const tabLen = (wing: number) => `${clamp(wing * 0.6, 3, 22).toFixed(1)}px`;
+        this.blocks.low.classList.toggle('expanded', low - outerLow > wingEps);
+        this.blocks.high.classList.toggle('expanded', outerHigh - high > wingEps);
+        this.blocks.low.style.setProperty('--wing-len', tabLen(wingLowW));
+        this.blocks.high.style.setProperty('--wing-len', tabLen(wingHighW));
     }
 }
 

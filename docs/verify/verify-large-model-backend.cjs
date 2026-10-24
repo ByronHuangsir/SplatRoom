@@ -7,15 +7,22 @@
 // This harness reproduces the pairing on one machine: run it once per backend
 // against the same served model.
 //
-// usage: node docs/verify/verify-large-model-backend.cjs <modelPathUnderDist> [backend] [url]
-//   node docs/verify/verify-large-model-backend.cjs big-model.ply webgpu http://localhost:3621/
+// usage: node docs/verify/verify-large-model-backend.cjs <url> [model] [backend]
+//   node docs/verify/verify-large-model-backend.cjs http://localhost:3100/ big-model.ply webgpu
+//
+// ⚠️ 2026-10-15 参数顺序统一为全仓约定的 `<url> [model]`（原为 `<model> [backend] [url]`，
+//   于是批量运行器 `run-all-suites.cjs` 一律传 url 时，这里会把 url 当成模型名 ⇒ 404 ⇒ 误判失败）。
+//   旧顺序**仍可用**：第一个参数不以 http 开头就按旧约定解析，并打一行警告。
 const puppeteer = require('puppeteer-core');
 const { analysePng } = require('./lib/png.cjs');
 
 const { BROWSER_PATH: EDGE , launchPatched: _launchPatched } = require('./lib/browser.cjs');
-const MODEL = process.argv[2] || 'big-model.ply';
-const BACKEND = process.argv[3] || 'webgpu';
-const URL = process.argv[4] || 'http://localhost:3621/';
+const A2 = process.argv[2] || '';
+const LEGACY = A2 !== '' && !/^https?:\/\//.test(A2);   // 旧约定：第一个参数是模型名
+if (LEGACY) console.log('[warn] 旧参数顺序已废弃：请用 <url> [model] [backend]');
+const URL = LEGACY ? (process.argv[4] || 'http://localhost:3621/') : (A2 || 'http://localhost:3621/');
+const MODEL = LEGACY ? A2 : (process.argv[3] || 'big-model.ply');
+const BACKEND = LEGACY ? (process.argv[3] || 'webgpu') : (process.argv[4] || 'webgpu');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 (async () => {

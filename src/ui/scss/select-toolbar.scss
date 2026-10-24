@@ -141,8 +141,8 @@
         }
     }
 
-    // the selected band (inner edge -> inner edge). With the two blocks parked at 20% / 80% this is a
-    // constant-width band that only moves while one of them is being pushed.
+    // the selected band (core -> core it is; outer 之外的那段由 .select-range-wing 画)
+    // With the two blocks parked at 20% / 80% this is a band whose length is `outerHigh - outerLow`.
     .select-range-band {
         position: absolute;
         top: 50%;
@@ -151,6 +151,28 @@
         border-radius: 2px;
         background-color: $clr-hilight;
         pointer-events: none;
+        z-index: 0;
+    }
+
+    // "外扩段" = core 之外、outer 之内的部分。**更淡**地画在橙带同一水平线上：
+    // 往外推过之后，即使滑块已经归位，带的这一截也比核心段浅，一眼能看出"选区还向外扩着一圈"。
+    // （更小的扩边量会被 46px 宽的方块整个遮住，那种情况由 .select-range-block.expanded 的
+    //   外侧橙色小舌指示 —— 见下。）
+    .select-range-wing {
+        position: absolute;
+        top: 50%;
+        height: 4px;
+        margin-top: -2px;
+        border-radius: 2px;
+        background-color: $clr-hilight;
+        opacity: 0;
+        transition: opacity 0.12s ease-in-out;
+        pointer-events: none;
+        z-index: 0;
+
+        &.visible {
+            opacity: 0.45;
+        }
     }
 
     // a FIXED-SIZE labelled block: the handle itself never changes shape, only its position
@@ -174,6 +196,33 @@
         &.dragging {
             border-color: $clr-hilight;
             background-color: $bcg-light;
+        }
+
+        // 这一侧还有 outer 余量（往外推过、且没被收回去）：在块的**外侧**加一条橙色小舌。
+        // 为什么画在块外：小块扩边（< 半个块宽）时带整个躲在块下面、画面毫无反馈；
+        // 小舌挂在块的外边缘，任何幅度的外扩都能立刻看见，也不用改布局。
+        &.expanded {
+            &::after {
+                content: '';
+                position: absolute;
+                top: 4px;
+                bottom: 4px;
+                // 长度由 render 写进来（3px → 22px 随外扩量增长），默认 3px
+                width: var(--wing-len, 3px);
+                border-radius: 1px;
+                background-color: $clr-hilight;
+                opacity: 0.75;
+                pointer-events: none;
+            }
+        }
+
+        // 小舌挂在**朝外**的那一侧：低端的外扩在左边、高端的外扩在右边
+        &.select-range-block-low.expanded::after {
+            left: -5px;
+        }
+
+        &.select-range-block-high.expanded::after {
+            right: -5px;
         }
 
         &:focus-visible {

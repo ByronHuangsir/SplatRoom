@@ -803,6 +803,11 @@ class Splat extends Element {
             this.changedCounter++;
             this.scene.forceRender = true;
         });
+        // 2026-10-20 审查修复（P1-1）：排序**完成事件**也要绑到新 sorter。
+        // 原来只在 `add()` 里绑过一次，`replaceData` 换出新 instance 后 `_onSortUpdated`
+        // 永不触发 ⇒ `_sortPendingSince` 只能靠 3s 超时兜底放行，WebGL2 通路旋转中的
+        // 排序刷新率从 ~10 次/秒掉到 ~1 次/3 秒（"背面盖前面"回归）。
+        instance?.sorter?.on('updated', this._onSortUpdated, this);
 
         // NOTE: do NOT "prime" instancingCount / numSplats here. The engine's
         // update() sets them only when applyPendingSorted() returns a real count
@@ -858,12 +863,26 @@ class Splat extends Element {
     // transient). Pass keepPrevious=true when the caller still owns the old
     // asset —e.g. an undo/redo op swapping between its two snapshots —so the
     // reverse step can bind it again.
-    async replaceData(asset: Asset, keepPrevious = false) {
+    async replaceData(asset: Asset, keepPrevious = false, keepLodAssets = false) {
+        // 2026-10-20 审查修复：换数据后旧代理层**内容已过期**（是换之前的几何），必须作废 ——
+        // 否则浏览拉远会显示换数据前的画面，`applyLod(-1)` 会去 bind 一个已被 unload 的 asset
+        // （bindAsset 抛 TypeError 被吞成"切换失败"，用户卡在代理层）。
+        // `applyLod` 切层也走这里换数据，那一支传 keepLodAssets=true 跳过失效。
+        if (!keepLodAssets && (this.lodAssets.length > 0 || this._lodBaseAsset)) {
+            this.releaseLodAssets();
+            this._lodBaseAsset = null;
+        }
         console.log('[Splat.replaceData] start', this.name, 'asset=', (asset.file as any)?.filename);
+        // ---- 旧状态快照（回滚用）----
+        // `bindAsset` 会改 asset/splatData/numSplats 并新建 stateTexture/transformTexture/
+        // curveTexture，所以这 7 个都要记下来；少记任何一个，失败回滚就会留下"半新半旧"的实例。
         const oldEntity = this.entity;
         const oldAsset = this.asset;
+        const oldSplatData = this.splatData;
+        const oldNumSplats = this.numSplats;
         const oldStateTexture = this.stateTexture;
         const oldTransformTexture = this.transformTexture;
+        const oldCurveTexture = this.curveTexture;
         const oldOwnsTransformTexture = this._ownsTransformTexture;
 
         // carry the current transform onto the new entity
@@ -871,38 +890,99 @@ class Splat extends Element {
         const rotation = oldEntity.getLocalRotation().clone();
         const scale = oldEntity.getLocalScale().clone();
 
-        this.entity = new Entity('splatEntity');
-        this.entity.setLocalPosition(position);
-        this.entity.setLocalRotation(rotation);
-        this.entity.setLocalScale(scale);
+        // 新实体先建好但**暂不挂到 this 上**：bindAsset 失败时它还只是个孤立对象，好收拾。
+        const newEntity = new Entity('splatEntity');
+        newEntity.setLocalPosition(position);
+        newEntity.setLocalRotation(rotation);
+        newEntity.setLocalScale(scale);
 
-        // bind the new frame (no rotation: transform already applied above)
-        this.bindAsset(asset);
-        console.log('[Splat.replaceData] bindAsset done, instance=', !!this.entity.gsplat?.instance);
+        // ===== 阶段 A（可回滚）：绑定 + 上场景 + 首帧 =====
+        //
+        // 2026-10-20 审查修复（P1-4）：这段里任何一步抛错（实测见过 bindAsset 的
+        // `readTextureAsync` 异常）以前会留下"旧 entity 还在渲染、`this.entity` 指向半初始化的
+        // 新对象、asset 已换但 lodLevel 未换"的三不管状态。现在失败就整体回滚到快照状态，
+        // 新实体/新纹理就地销毁 —— 对调用方来说 replaceData 要么完全成功、要么什么都没发生。
+        //
+        // 不可逆点在阶段 B（销毁旧资源），那之前的所有失败都还救得回来。
+        try {
+            this.entity = newEntity;
+            // bind the new frame (no rotation: transform already applied above)
+            this.bindAsset(asset);
+            console.log('[Splat.replaceData] bindAsset done, instance=', !!this.entity.gsplat?.instance);
 
-        // add the new entity to the scene and configure its instance
-        this.scene.contentRoot.addChild(this.entity);
-        this.entity.gsplat.layers = [this.scene.splatLayer.id];
-        this.rebuildMaterial(this.scene.events.invoke('view.bands'));
+            // add the new entity to the scene and configure its instance
+            this.scene.contentRoot.addChild(this.entity);
+            this.entity.gsplat.layers = [this.scene.splatLayer.id];
+            this.rebuildMaterial(this.scene.events.invoke('view.bands'));
 
-        // refresh gpu state/counts/bounds, then wait for the new frame to render
-        // before removing the old entity, which keeps the previous frame on screen
-        // in the meantime. Skip the wait during offline video render
-        // (lockedRenderMode): renders are gated on scene.lockedRender there, so
-        // blocking on a render would deadlock —and the render loop sorts+captures
-        // each frame deterministically anyway.
-        await this.updateState(State.deleted);
-        console.log('[Splat.replaceData] updateState done, instance=', !!this.entity.gsplat?.instance);
-        if (!this.scene.lockedRenderMode) {
-            await this.waitForRender();
+            // refresh gpu state/counts/bounds, then wait for the new frame to render
+            // before removing the old entity, which keeps the previous frame on screen
+            // in the meantime. Skip the wait during offline video render
+            // (lockedRenderMode): renders are gated on scene.lockedRender there, so
+            // blocking on a render would deadlock —and the render loop sorts+captures
+            // each frame deterministically anyway.
+            await this.updateState(State.deleted);
+            console.log('[Splat.replaceData] updateState done, instance=', !!this.entity.gsplat?.instance);
+            if (!this.scene.lockedRenderMode) {
+                await this.waitForRender();
+            }
+            console.log('[Splat.replaceData] waitForRender done, instance=', !!this.entity.gsplat?.instance);
+
+            // notify dependents (e.g. the centers overlay, which parents itself under
+            // this.entity) to re-bind to the new entity/instance before the old entity
+            // is destroyed —otherwise they're torn down with it and never re-attach
+            // (no selection.changed fires on a frame swap).
+            this.scene.events.fire('splat.replaced', this);
+        } catch (e) {
+            // ---- 回滚：恢复快照、销毁半初始化的新实体与它的新纹理 ----
+            const failedState = this.stateTexture;
+            const failedTransform = this.transformTexture;
+            const failedCurve = this.curveTexture;
+            const failedOwns = this._ownsTransformTexture;
+
+            this.entity = oldEntity;
+            this.asset = oldAsset;
+            this.splatData = oldSplatData;
+            this.numSplats = oldNumSplats;
+            this.stateTexture = oldStateTexture;
+            this.transformTexture = oldTransformTexture;
+            this.curveTexture = oldCurveTexture;
+            this._ownsTransformTexture = oldOwnsTransformTexture;
+
+            try {
+                if (newEntity.parent) {
+                    newEntity.parent.removeChild(newEntity);
+                }
+                const comp = newEntity.gsplat as any;
+                if (comp && typeof comp.destroyInstance === 'function') {
+                    comp.destroyInstance();
+                }
+            } catch { /* best-effort */ }
+            try {
+                newEntity.destroy();
+            } catch { /* best-effort */ }
+            // bindAsset 新建的纹理要一并销毁，否则每失败一次就漏一套（20M 模型 stateTexture ≈ 20MB）
+            if (failedState && failedState !== oldStateTexture) {
+                try {
+                    failedState.destroy();
+                } catch { /* best-effort */ }
+            }
+            if (failedCurve && failedCurve !== oldCurveTexture) {
+                try {
+                    failedCurve.destroy();
+                } catch { /* best-effort */ }
+            }
+            if (failedOwns && failedTransform && failedTransform !== oldTransformTexture) {
+                try {
+                    failedTransform.destroy();
+                } catch { /* best-effort */ }
+            }
+
+            console.warn('[Splat.replaceData] failed, rolled back to previous data:', e);
+            throw e;
         }
-        console.log('[Splat.replaceData] waitForRender done, instance=', !!this.entity.gsplat?.instance);
 
-        // notify dependents (e.g. the centers overlay, which parents itself under
-        // this.entity) to re-bind to the new entity/instance before the old entity
-        // is destroyed —otherwise they're torn down with it and never re-attach
-        // (no selection.changed fires on a frame swap).
-        this.scene.events.fire('splat.replaced', this);
+        // ===== 阶段 B（不可逆）：销毁旧资源 =====
 
         // tear down the previous frame
         //
@@ -932,6 +1012,13 @@ class Splat extends Element {
         // 只有兜底手搓那张才归我们销毁 —— 否则会二次 destroy 同一张纹理。
         if (oldOwnsTransformTexture) {
             oldTransformTexture.destroy();
+        }
+        // 2026-10-20 审查修复（P2-4）：curveTexture 每次 bindAsset 都新建，旧的以前从没销毁过
+        // （每次 LOD 切换/帧切换漏一张 R32F 33×4，量小但无上限）。
+        if (oldCurveTexture) {
+            try {
+                oldCurveTexture.destroy();
+            } catch { /* best-effort */ }
         }
         if (!keepPrevious) {
             oldAsset.registry?.remove(oldAsset);
@@ -980,6 +1067,23 @@ class Splat extends Element {
         this.entity.destroy();
         this.asset.registry.remove(this.asset);
         this.asset.unload();
+        // 2026-10-20 审查修复（P1-2）：这四张纹理是 Splat 自建的 —— `replaceData` 里销毁了旧的，
+        // 但 `destroy()` 从来没销毁过：20M 模型的 stateTexture 约 20MB，`scene.clear()` / 删模型
+        // 都走这条路，每次都漏。
+        try {
+            this.stateTexture?.destroy();
+        } catch { /* ignore */ }
+        try {
+            this.curveTexture?.destroy();
+        } catch { /* ignore */ }
+        try {
+            this.transformPalette?.texture?.destroy();
+        } catch { /* ignore */ }
+        if (this._ownsTransformTexture) {
+            try {
+                this.transformTexture?.destroy();
+            } catch { /* ignore */ }
+        }
     }
 
     // ---- runtime LOD helpers (V3) ----
@@ -1014,6 +1118,8 @@ class Splat extends Element {
         this.lodEnabled = false;
         this.lodLevel = -1;
         this._lodBuildRequested = false;
+        // base 引用也要断：它多半跟着上一份数据走，留着会被 applyLod(-1) 拿去 bind 一个已 unload 的 asset
+        this._lodBaseAsset = null;
     }
 
     /**
@@ -1050,7 +1156,7 @@ class Splat extends Element {
         // ⇒ **切换风暴**，画面可能整块消失且不会自愈。现在失败只当"这次没切成"。
         let ok = false;
         try {
-            await this.replaceData(target, true);
+            await this.replaceData(target, true, true); // keepLodAssets：切层自己就是 LOD 动作，不能把自己作废
             this.lodLevel = next;
             ok = true;
         } catch (e) {
@@ -2231,6 +2337,11 @@ class Splat extends Element {
         // 抽样上限 20 万：取分位数只要趋势，13M 上一次全扫要 ~500ms，抽样后 ~10ms
         const stride = Math.max(1, Math.ceil(numSplats / 200000));
         const count = Math.ceil(numSplats / stride);
+        // 2026-10-20 审查修复（P2-11）：空模型（count=0）时下面的 `arr[hi]` 是 `arr[-1]` = undefined，
+        // 一路 NaN 传到相机。直接退回 worldBound。
+        if (count <= 0) {
+            return Math.max(this.worldBound.halfExtents.length(), 1e-6);
+        }
         const sx = new Float32Array(count);
         const sy = new Float32Array(count);
         const sz = new Float32Array(count);

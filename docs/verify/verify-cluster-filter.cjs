@@ -13,13 +13,20 @@ const path = require('path');
 const puppeteer = require('puppeteer-core');
 
 const { BROWSER_PATH: EDGE , launchPatched: _launchPatched } = require('./lib/browser.cjs');
+const { ensureFixture } = require('./lib/fixture.cjs');
 const URL = process.argv[2] || 'http://localhost:3621/?gpu=webgpu';
 const MODEL = process.argv[3] || 'cluster-test.ply';
 const GEN = path.join(__dirname, 'gen-cluster-test-splat.cjs');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // regenerate the synthetic model next to the served bundle so the expectations below hold
-const gen = JSON.parse(require('child_process').execFileSync(process.execPath, [GEN, path.join(__dirname, '..', '..', 'dist', MODEL)], { encoding: 'utf8' }));
+// （2026-10-15：改成"已有就复用"，见 lib/fixture.cjs 的说明）
+const gen = ensureFixture({
+    gen: GEN,
+    out: path.join(__dirname, '..', '..', 'dist', MODEL),
+    // gen-cluster-test-splat.cjs 的输出摘要（夹具已存在、不跑生成器时的回退常量）
+    summary: { total: 3077, main: 3000, expectedClusters: 4, expectedSmallMask: 77 }
+});
 
 (async () => {
     const logs = [];

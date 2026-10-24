@@ -32,7 +32,9 @@ class LassoSelection {
         };
 
         const paint = () => {
-            polygon.setAttribute('points', [...points, currentPoint].reduce((prev, current) => `${prev}${current.x}, ${current.y} `, ''));
+            // currentPoint 可能为 null（收尾时清空）—— 不能直接塞进数组里，否则访问 .x 抛错
+            const all = currentPoint ? [...points, currentPoint] : points;
+            polygon.setAttribute('points', all.reduce((prev, current) => `${prev}${current.x}, ${current.y} `, ''));
             polygon.setAttribute('stroke', isClosed() ? '#fa6' : '#f60');
         };
 
@@ -55,7 +57,7 @@ class LassoSelection {
             paint();
         };
 
-        const commitSelection = async (e: PointerEvent) => {
+        const commitSelection = async (e: PointerEvent, pts: { x: number, y: number }[]) => {
             // initialize canvas
             if (canvas.width !== parent.clientWidth || canvas.height !== parent.clientHeight) {
                 canvas.width = parent.clientWidth;
@@ -68,7 +70,7 @@ class LassoSelection {
             context.beginPath();
             context.fillStyle = '#f60';
             context.beginPath();
-            points.forEach((p, idx) => {
+            pts.forEach((p, idx) => {
                 if (idx === 0) {
                     context.moveTo(p.x, p.y);
                 } else {
@@ -111,6 +113,15 @@ class LassoSelection {
         };
 
         const pointermove = (e: PointerEvent) => {
+            // 自愈（2026-10-21 夜）：按键已经松开却还在收 pointermove（pointerup 丢失 /
+            // 滚轮缩放抢走捕获）⇒ 就地收尾，否则套索会一直跟着光标画下去。
+            if (dragId !== undefined && e.pointerType === 'mouse' && e.buttons === 0) {
+                dragEnd();
+                points = [];
+                currentPoint = null;
+                paint();
+                return;
+            }
             if (dragId !== undefined) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -122,8 +133,12 @@ class LassoSelection {
         const dragEnd = () => {
             // a touch that has lifted, or was cancelled, no longer holds the
             // capture and releasing it throws
-            if (parent.hasPointerCapture(dragId)) {
-                parent.releasePointerCapture(dragId);
+            if (dragId !== undefined && parent.hasPointerCapture(dragId)) {
+                try {
+                    parent.releasePointerCapture(dragId);
+                } catch (err) {
+                    /* 捕获已丢失：忽略 */
+                }
             }
             dragId = undefined;
         };
@@ -133,13 +148,18 @@ class LassoSelection {
                 e.preventDefault();
                 e.stopPropagation();
 
-                // wait for selection to complete before clearing polygon
-                await commitSelection(e);
-
+                // ⚠️ 2026-10-21 夜：原来是 `await commitSelection(e)` **之后**才 dragEnd + 清点。
+                // 选区是异步的，等待期间 dragId 仍然有效 ⇒ 鼠标已松开、pointermove 仍在
+                // 往 points 里追加并重绘，套索看起来"黏在光标上"；滚轮缩放会拉长这段等待，
+                // 所以最容易在那时出现。
+                // 现在：先把点集快照下来、立刻收尾（dragId 清空 + 画面清空），再异步等选区。
+                const pts = points.slice();
                 dragEnd();
-
                 points = [];
+                currentPoint = null;
                 paint();
+
+                await commitSelection(e, pts);
             }
         };
 
@@ -148,6 +168,30 @@ class LassoSelection {
         const pointercancel = (e: PointerEvent) => {
             if (e.pointerId === dragId) {
                 dragEnd();
+                points = [];
+                currentPoint = null;
+                paint();
+            }
+        };
+
+        // 捕获被抢走（滚轮缩放会重建渲染目标）时不会有 pointerup
+        const lostCapture = () => {
+            if (dragId !== undefined) {
+                dragEnd();
+                points = [];
+                currentPoint = null;
+                paint();
+            }
+        };
+
+        // 窗口级兜底：在画布外松开时 parent 收不到 pointerup。
+        // ⚠️ 冒泡阶段（默认）—— capture 会抢在 parent 之前清掉 dragId，正常点击就选不中了。
+        const windowRelease = (e: PointerEvent) => {
+            if (dragId !== undefined && e.pointerId === dragId) {
+                dragEnd();
+                points = [];
+                currentPoint = null;
+                paint();
             }
         };
 
@@ -158,6 +202,10 @@ class LassoSelection {
             parent.addEventListener('pointermove', pointermove);
             parent.addEventListener('pointerup', pointerup);
             parent.addEventListener('pointercancel', pointercancel);
+            parent.addEventListener('lostpointercapture', lostCapture);
+            window.addEventListener('pointerup', windowRelease);
+            window.addEventListener('pointercancel', windowRelease);
+            window.addEventListener('blur', lostCapture);
         };
 
         this.deactivate = () => {
@@ -171,6 +219,10 @@ class LassoSelection {
             parent.removeEventListener('pointermove', pointermove);
             parent.removeEventListener('pointerup', pointerup);
             parent.removeEventListener('pointercancel', pointercancel);
+            parent.removeEventListener('lostpointercapture', lostCapture);
+            window.removeEventListener('pointerup', windowRelease);
+            window.removeEventListener('pointercancel', windowRelease);
+            window.removeEventListener('blur', lostCapture);
         };
     }
 }

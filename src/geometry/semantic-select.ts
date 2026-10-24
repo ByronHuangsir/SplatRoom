@@ -135,8 +135,15 @@ export async function semanticSelect(splat: Splat, options?: SemanticOptions): P
     };
 }
 
-/** 默认容差（包围盒对角线 1%）。 */
-function autoTol(splat: Splat): number {
+/**
+ * 默认平面拟合容差 = **包围盒对角线的 1%**。
+ *
+ * ⚠️ 量纲约定（2026-10-15 统一）：本函数是全仓唯一的"自动容差"来源，返回 **1% 对角线**。
+ * 历史上有另一份同名 `autoTol`（`tools/ground-water-tool.ts`）返回**完整对角线**，导致
+ * 地水面板默认 `tolFactor=0.01` 时 RANSAC 容差 = 100% 对角线 ⇒ 平面拟合退化成"所有点都在
+ * 一个平面上"。那份已删除，调用方统一走这里。
+ */
+export function autoTol(splat: Splat): number {
     const sd = splat.splatData;
     const xs = sd.getProp('x') as Float32Array;
     const ys = sd.getProp('y') as Float32Array;

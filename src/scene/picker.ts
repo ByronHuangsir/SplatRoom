@@ -14,7 +14,7 @@ import {
 import { ElementType } from './element';
 import { Scene } from './scene';
 import { cpuPickNearest, cpuPickRect } from '../splat/cpu-pick';
-import { workerPickDepths, workerPickNearest, workerPickRect, type WorkerPickCommon } from '../splat/selection-worker-client';
+import { preparePickRadius, workerPickDepths, workerPickNearest, workerPickRect, type WorkerPickCommon } from '../splat/selection-worker-client';
 import { Splat } from '../splat/splat';
 
 const idClearColor = new Color(1, 1, 1, 1);
@@ -203,15 +203,15 @@ class Picker {
      * 从主线程拿走）；worker 不可用 / 超预算 / 出错时**原样退回主线程实现**——两边跑的是
      * 同一份 `cpu-pick.ts`，结果逐位相同。
      */
-    private async readIdsCpu(x: number, y: number, width: number, height: number): Promise<number[]> {
+    private async readIdsCpu(x: number, y: number, width: number, height: number, footprint = false): Promise<{ ids: number[], cover: Uint32Array | null }> {
         const splat = this.cpuPickSplat;
         const data = splat?.splatData as any;
         if (!data) {
-            return [];
+            return { ids: [], cover: null };
         }
         const { width: tw, height: th } = this.scene.targetSize;
         if (!(tw > 0 && th > 0)) {
-            return [];
+            return { ids: [], cover: null };
         }
         const px = Math.max(0, Math.floor(x * tw));
         const py = Math.max(0, Math.floor(y * th));
@@ -231,6 +231,9 @@ class Picker {
 
         const t0 = performance.now();
         let ids: Uint32Array | null = null;
+        let cover: Uint32Array | null = null;
+        // footprint（环模式框选）：先把 2σ 最大轴半径列惰性送到 worker；送不进去就自己算
+        const radiusReady = footprint ? await preparePickRadius(splat) : false;
         if (pw <= 2 && ph <= 2) {
             // 单像素（`readId`）：走"半径内最近的候选里取最前"那条 —— 只按中心点写像素的话，
             // 点画面正中经常落在两个中心之间 ⇒ 返回背景（见 cpu-pick.ts 的说明）。
@@ -240,10 +243,14 @@ class Picker {
                     ids = new Uint32Array([r.id >= 0 ? r.id : 0xFFFFFFFF]);
                 }
             }
-        } else if (state) {
-            const r = await workerPickRect(splat, common, state, px, py, pw, ph);
+        } else if (state && (!footprint || radiusReady)) {
+            // ⚠️ footprint 但半径列没送进 worker（预算满/失败）时**不要**跑 worker 的普通拾取 ——
+            // 那样会静默丢掉"覆盖档"，看起来就是"框选还是选不中大球"。直接落到下面的主线程回退，
+            // 由它自己算半径（同一份 cpu-pick.ts，结果一致）。
+            const r = await workerPickRect(splat, common, state, px, py, pw, ph, footprint);
             if (r) {
                 ids = r.ids;
+                cover = r.coverIds;
             }
         }
         if (!ids) {
@@ -265,11 +272,312 @@ class Picker {
                 const pick = cpuPickNearest({ ...fallback, px: px + 0.5, py: py + 0.5, radius: 6 });
                 ids = new Uint32Array([pick.id >= 0 ? pick.id : 0xFFFFFFFF]);
             } else {
-                ids = cpuPickRect({ ...fallback, px0: px, py0: py, pw, ph }).ids;
+                const r = cpuPickRect({
+                    ...fallback,
+                    px0: px,
+                    py0: py,
+                    pw,
+                    ph,
+                    footprint,
+                    maxRadius: footprint ? this.maxRadiusColumn(splat) : null
+                });
+                ids = r.ids;
+                cover = r.coverIds;
             }
         }
         this.lastCpuPickMs = performance.now() - t0;
-        return Array.from(ids);
+        if (!footprint) {
+            return { ids: Array.from(ids), cover: null };
+        }
+        // footprint：这里只交出**圆形预筛候选**（coverIds）。真正的选择集合由主线程的
+        // selectVisibleCover 用**真椭圆**重算覆盖 + 可见性 —— 极扁高斯的"2σ 最大轴圆"能罩住
+        // 半个屏幕，按圆判会把椭圆完全在框外的也算成覆盖（用户 2026-10-23 录屏：空白处框选，
+        // 右下角的大高斯被选中）。
+        const out = new Set<number>();
+        if (cover && cover.length) {
+            for (let i = 0; i < cover.length; i++) {
+                out.add(cover[i]);
+            }
+        } else {
+            // 极端回退：没有 cover 数据（worker 异常/半径缺失）时退回逐像素 id，至少不比老行为差
+            for (let i = 0; i < ids.length; i++) {
+                if (ids[i] !== 0xFFFFFFFF) {
+                    out.add(ids[i]);
+                }
+            }
+        }
+        return { ids: Array.from(out), cover: cover };
+    }
+
+    /**
+     * 主线程版的 2σ 最大轴世界半径列（只在 worker 送不进半径时用）。
+     * 按 `scale_0` 列对象身份缓存：换数据 → 新列 → 失效重算（与 editor.ts 的 getMaxScales 同款）。
+     */
+    private radiusCache = new WeakMap<Float32Array, Float32Array>();
+    private maxRadiusColumn(splat: Splat): Float32Array | null {
+        const data = splat?.splatData as any;
+        const s0 = data?.getProp?.('scale_0') as Float32Array | null;
+        const s1 = data?.getProp?.('scale_1') as Float32Array | null;
+        const s2 = data?.getProp?.('scale_2') as Float32Array | null;
+        if (!s0 || !s1 || !s2) {
+            return null;
+        }
+        const cached = this.radiusCache.get(s0);
+        if (cached && cached.length === data.numSplats) {
+            return cached;
+        }
+        const n = data.numSplats as number;
+        const out = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+            const a = s0[i], b = s1[i], c = s2[i];
+            const mx = a > b ? (a > c ? a : c) : (b > c ? b : c);
+            out[i] = 2 * Math.exp(mx);
+        }
+        this.radiusCache.set(s0, out);
+        return out;
+    }
+
+
+    async readIdsFootprint(x: number, y: number, width: number, height: number): Promise<number[]> {
+        if ((globalThis as any).__SPLATROOM_UNIFIED__ === true) {
+            const r = await this.readIdsCpu(x, y, width, height, true);
+            // 覆盖与可见性都用**真椭圆**在主线程定（见 selectVisibleCover 的说明）。
+            // worker 的圆形预筛只当候选生成器：极扁高斯的"2σ 最大轴圆"能罩住半个屏幕，
+            // 按圆判会把椭圆完全在框外的也收进来（用户 2026-10-23 录屏：空白处框选，
+            // 右下角的大高斯被选中）。
+            const cover = r.cover && r.cover.length ? Array.from(r.cover) : [];
+            return this.selectVisibleCover(this.cpuPickSplat, cover, x, y, width, height);
+        }
+        // 主线（WebGL2）：GPU 拾取本来就把椭圆栅格化，直接去重即可
+        const ids = await this.readIds(x, y, width, height);
+        const out = new Set<number>();
+        for (let i = 0; i < ids.length; i++) {
+            if (ids[i] !== 0xFFFFFFFF) {
+                out.add(ids[i]);
+            }
+        }
+        return Array.from(out);
+    }
+
+    /**
+     * 环模式框选的最终裁决：**覆盖与可见性都按真椭圆**算（主线程，候选集合上）。
+     *
+     * 为什么不用 worker 的圆形结果：极扁高斯（本模型很多 rA=20px / rB=0.3px）的
+     * "2σ 最大轴圆"能罩住半个屏幕 —— 用户 2026-10-23 录屏：在空白处框选，右下角一个
+     * 大高斯被选中，就是它的圆盖住了框、而它的椭圆根本没到。
+     *
+     * 做法（候选几千~几万个，不是全量，主线程可承受）：
+     *   1. 每候选把三条主轴（2σ 世界长度）投影成屏幕向量，得 2×2 协方差 C；
+     *   2. 特征分解得长短半轴 rA/rB 与方向（次轴钳到 0.5px —— 视觉上就是 1px 宽的线段）；
+     *   3. ≤48×48 粗 z-buffer：按**椭圆**把候选深度铺进格子取 min；
+     *   4. 保留"在某一格里就是最近（±2%）"的候选 ⇒ 不穿透。
+     * 没有 rot/scale 列的异常数据：无从做椭圆，退回圆形候选（老行为）。
+     */
+    private selectVisibleCover(
+        splat: Splat | null,
+        candidates: number[],
+        x: number,
+        y: number,
+        width: number,
+        height: number
+    ): number[] {
+        if (!splat || !candidates.length) {
+            return [];
+        }
+        const data = splat.splatData as any;
+        const n = data?.numSplats ?? 0;
+        const xs = data?.getProp?.('x') as Float32Array | null;
+        const ys = data?.getProp?.('y') as Float32Array | null;
+        const zs = data?.getProp?.('z') as Float32Array | null;
+        const r0 = data?.getProp?.('rot_0') as Float32Array | null;
+        const r1 = data?.getProp?.('rot_1') as Float32Array | null;
+        const r2 = data?.getProp?.('rot_2') as Float32Array | null;
+        const r3 = data?.getProp?.('rot_3') as Float32Array | null;
+        const s0 = data?.getProp?.('scale_0') as Float32Array | null;
+        const s1 = data?.getProp?.('scale_1') as Float32Array | null;
+        const s2 = data?.getProp?.('scale_2') as Float32Array | null;
+        if (!xs || !ys || !zs) {
+            return [];
+        }
+        const hasCov = !!(r0 && r1 && r2 && r3 && s0 && s1 && s2);
+        if (!hasCov) {
+            // 异常数据：没有形状信息，退回"圆形候选"（老行为）
+            return candidates;
+        }
+        const camera = this.scene.camera;
+        const { width: tw, height: th } = this.scene.targetSize;
+        if (!(tw > 0 && th > 0)) {
+            return [];
+        }
+        const p = camera.camera.projectionMatrix.data;
+        const v = camera.camera.viewMatrix.data;
+        const w = splat.entity.getWorldTransform().data;
+        const m = new Array(16).fill(0);
+        for (let c2 = 0; c2 < 4; c2++) {
+            for (let r = 0; r < 4; r++) {
+                let acc = 0;
+                for (let k = 0; k < 4; k++) {
+                    acc += p[k * 4 + r] * v[c2 * 4 + k];
+                }
+                m[c2 * 4 + r] = acc;
+            }
+        }
+        const px0 = Math.max(0, Math.floor(x * tw));
+        const py0 = Math.max(0, Math.floor(y * th));
+        const px1 = Math.min(tw, Math.ceil((x + width) * tw));
+        const py1 = Math.min(th, Math.ceil((y + height) * th));
+        if (!(px1 > px0 && py1 > py0)) {
+            return [];
+        }
+        const near = (camera as any).near as number;
+        const CELL = Math.max(2, Math.ceil(Math.max(px1 - px0, py1 - py0) / 48));
+        const gw = Math.max(1, Math.ceil((px1 - px0) / CELL));
+        const gh = Math.max(1, Math.ceil((py1 - py0) / CELL));
+        const cellMin = new Float64Array(gw * gh).fill(Infinity);
+        const m2 = candidates.length;
+        const geo = new Float64Array(m2 * 8);   // sx, sy, ax, ay, bx, by, rA, rB
+        const gBbox = new Int32Array(m2 * 4);   // gx0, gx1, gy0, gy1
+        const depth = new Float64Array(m2);
+        const project = (wx2: number, wy2: number, wz2: number, out: number[]) => {
+            const cw = m[3] * wx2 + m[7] * wy2 + m[11] * wz2 + m[15];
+            if (!(cw > near)) {
+                return false;
+            }
+            out[0] = ((m[0] * wx2 + m[4] * wy2 + m[8] * wz2 + m[12]) / cw * 0.5 + 0.5) * tw;
+            out[1] = (1 - ((m[1] * wx2 + m[5] * wy2 + m[9] * wz2 + m[13]) / cw * 0.5 + 0.5)) * th;
+            return true;
+        };
+        const center = [0, 0];
+        const probe = [0, 0];
+        let kept = 0;
+        for (let ci = 0; ci < m2; ci++) {
+            const id = candidates[ci];
+            if (!(id >= 0 && id < n)) {
+                continue;
+            }
+            const lx = xs[id], ly = ys[id], lz = zs[id];
+            const wx = w[0] * lx + w[4] * ly + w[8] * lz + w[12];
+            const wy = w[1] * lx + w[5] * ly + w[9] * lz + w[13];
+            const wz = w[2] * lx + w[6] * ly + w[10] * lz + w[14];
+            if (!project(wx, wy, wz, center)) {
+                continue;
+            }
+            let qw = r0[id], qx = r1[id], qy = r2[id], qz = r3[id];
+            const qn = Math.hypot(qw, qx, qy, qz) || 1;
+            qw /= qn; qx /= qn; qy /= qn; qz /= qn;
+            let cxx = 0, cxy = 0, cyy = 0, ok = true;
+            const sc = [2 * Math.exp(s0[id]), 2 * Math.exp(s1[id]), 2 * Math.exp(s2[id])];
+            const basis = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+            for (let k = 0; k < 3; k++) {
+                const b0 = basis[k];
+                const tx = 2 * (qy * b0[2] - qz * b0[1]);
+                const ty = 2 * (qz * b0[0] - qx * b0[2]);
+                const tz = 2 * (qx * b0[1] - qy * b0[0]);
+                const dx = b0[0] + qw * tx + (qy * tz - qz * ty);
+                const dy = b0[1] + qw * ty + (qz * tx - qx * tz);
+                const dz = b0[2] + qw * tz + (qx * ty - qy * tx);
+                if (!project(wx + dx * sc[k], wy + dy * sc[k], wz + dz * sc[k], probe)) {
+                    ok = false;
+                    break;
+                }
+                const vx = probe[0] - center[0];
+                const vy = probe[1] - center[1];
+                cxx += vx * vx;
+                cxy += vx * vy;
+                cyy += vy * vy;
+            }
+            if (!ok) {
+                continue;
+            }
+            const tr = cxx + cyy;
+            const dif = Math.sqrt(Math.max(0, (cxx - cyy) * (cxx - cyy) / 4 + cxy * cxy));
+            const l1 = tr / 2 + dif;
+            const l2 = tr / 2 - dif;
+            let ax1: number;
+            let ay1: number;
+            if (Math.abs(cxy) > 1e-12) {
+                ax1 = l1 - cyy;
+                ay1 = cxy;
+            } else if (cxx >= cyy) {
+                ax1 = 1;
+                ay1 = 0;
+            } else {
+                ax1 = 0;
+                ay1 = 1;
+            }
+            const an = Math.hypot(ax1, ay1) || 1;
+            ax1 /= an;
+            ay1 /= an;
+            const rA = Math.max(Math.sqrt(Math.max(l1, 0)), 1e-3);
+            const rB = Math.max(Math.sqrt(Math.max(l2, 0)), 0.5);   // 薄椭圆：至少半像素宽
+            const bx1 = -ay1;
+            const by1 = ax1;
+            const o = ci * 8;
+            geo[o] = center[0];
+            geo[o + 1] = center[1];
+            geo[o + 2] = ax1;
+            geo[o + 3] = ay1;
+            geo[o + 4] = bx1;
+            geo[o + 5] = by1;
+            geo[o + 6] = rA;
+            geo[o + 7] = rB;
+            depth[ci] = (m[3] * wx + m[7] * wy + m[11] * wz + m[15]);
+            const halfW = Math.abs(ax1) * rA + Math.abs(bx1) * rB;
+            const halfH = Math.abs(ay1) * rA + Math.abs(by1) * rB;
+            gBbox[ci * 4] = Math.max(0, Math.floor((center[0] - halfW - px0) / CELL));
+            gBbox[ci * 4 + 1] = Math.min(gw - 1, Math.floor((center[0] + halfW - px0) / CELL));
+            gBbox[ci * 4 + 2] = Math.max(0, Math.floor((center[1] - halfH - py0) / CELL));
+            gBbox[ci * 4 + 3] = Math.min(gh - 1, Math.floor((center[1] + halfH - py0) / CELL));
+            // 铺：格子中心落在**椭圆**内才参与取 min
+            for (let gy = gBbox[ci * 4 + 2]; gy <= gBbox[ci * 4 + 3]; gy++) {
+                const row = gy * gw;
+                for (let gx = gBbox[ci * 4]; gx <= gBbox[ci * 4 + 1]; gx++) {
+                    const dx = (gx + 0.5) * CELL + px0 - center[0];
+                    const dy = (gy + 0.5) * CELL + py0 - center[1];
+                    const u = (dx * ax1 + dy * ay1) / rA;
+                    const vv = (dx * bx1 + dy * by1) / rB;
+                    if (u * u + vv * vv > 1) {
+                        continue;
+                    }
+                    const kk = row + gx;
+                    if (depth[ci] < cellMin[kk]) {
+                        cellMin[kk] = depth[ci];
+                    }
+                }
+            }
+            kept++;
+        }
+        // 选：在它覆盖的任一格里就是最近（±2% 容差，同一表面上相邻高斯的深度差远小于它）
+        const keep: number[] = [];
+        for (let ci = 0; ci < m2; ci++) {
+            const o = ci * 8;
+            const sx = geo[o], sy = geo[o + 1];
+            const ax1 = geo[o + 2], ay1 = geo[o + 3], bx1 = geo[o + 4], by1 = geo[o + 5];
+            const rA = geo[o + 6], rB = geo[o + 7];
+            const d = depth[ci];
+            let visible = false;
+            for (let gy = gBbox[ci * 4 + 2]; gy <= gBbox[ci * 4 + 3] && !visible; gy++) {
+                const row = gy * gw;
+                for (let gx = gBbox[ci * 4]; gx <= gBbox[ci * 4 + 1]; gx++) {
+                    const dx = (gx + 0.5) * CELL + px0 - sx;
+                    const dy = (gy + 0.5) * CELL + py0 - sy;
+                    const u = (dx * ax1 + dy * ay1) / rA;
+                    const vv = (dx * bx1 + dy * by1) / rB;
+                    if (u * u + vv * vv > 1) {
+                        continue;
+                    }
+                    if (d <= cellMin[row + gx] * 1.02) {
+                        visible = true;
+                        break;
+                    }
+                }
+            }
+            if (visible) {
+                keep.push(candidates[ci]);
+            }
+        }
+        void kept;
+        return keep;
     }
 
     /**
@@ -400,7 +708,7 @@ class Picker {
     async readIds(x: number, y: number, width: number, height: number): Promise<number[]> {
         // unified 通路：CPU 版逐像素最前表面（见 prepareId 里的说明）
         if ((globalThis as any).__SPLATROOM_UNIFIED__ === true) {
-            return this.readIdsCpu(x, y, width, height);
+            return (await this.readIdsCpu(x, y, width, height)).ids;
         }
 
         const rt = this.pickTarget;

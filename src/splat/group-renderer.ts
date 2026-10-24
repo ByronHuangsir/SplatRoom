@@ -19,7 +19,10 @@ import { SplatGroup } from './splat-group';
 import { State } from './splat-state';
 import { TransformPalette } from './transform-palette';
 import { vertexShader, fragmentShader, gsplatCenter, gsplatModifyVS } from '../shaders/splat-shader';
-import { vertexShaderWGSL, fragmentShaderWGSL, gsplatCenterWGSL, gsplatModifyWGSL } from '../shaders/splat-shader-wgsl';
+// gsplatCornerWGSL：2026-10-15 补上。splat.ts 在 WebGPU 下装了 5 个 WGSL chunk
+// （含 corner），这里原来只装 4 个 ⇒ 合并实体在 WebGPU 下会退回引擎原生 corner，
+// 而引擎那份读的是引擎 view UBO（我们自定义 pass 里未正确绑定）⇒ 潜在错位/塌陷。
+import { vertexShaderWGSL, fragmentShaderWGSL, gsplatCenterWGSL, gsplatModifyWGSL, gsplatCornerWGSL } from '../shaders/splat-shader-wgsl';
 
 // Column types that carry per-gaussian position data in local space.
 const POS_COLS = ['x', 'y', 'z'];
@@ -396,8 +399,12 @@ class GroupRenderer {
                     const st = propMap.get('state')?.storage as Uint8Array | undefined;
                     const out = new Float32Array(num);
                     if (st) {
+                        // ⚠️ opacity 是 **pre-sigmoid logit**（见 splat.ts 的 focalPoint：sigmoid 后才在 [0,1]）。
+                        // 写 0 会被引擎 sigmoid 成 0.5 —— 删除点反而以半透明"复活"。
+                        // 写大负数（sigmoid(-30) ≈ 9e-14）才是真正不可见。
+                        const INVISIBLE_LOGIT = -30;
                         for (let i = 0; i < num; i++) {
-                            out[i] = (st[i] & State.deleted) ? 0 : op[i];
+                            out[i] = (st[i] & State.deleted) ? INVISIBLE_LOGIT : op[i];
                         }
                     } else {
                         out.set(op);
@@ -567,6 +574,7 @@ class GroupRenderer {
                 wgsl.set('gsplatPS', fragmentShaderWGSL);
                 wgsl.set('gsplatCenterVS', gsplatCenterWGSL);
                 wgsl.set('gsplatModifyVS', gsplatModifyWGSL);
+                wgsl.set('gsplatCornerVS', gsplatCornerWGSL);
             }
 
             const bands = (instance.resource as GSplatResource).shBands ?? 0;

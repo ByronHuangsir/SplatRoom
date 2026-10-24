@@ -96,6 +96,11 @@ class TransformPalette {
         // allocate one or more matrices from the palette, returns the index of the first matrix
         this.alloc = (num = 1) => {
             const result = nextIdx;
+            // 2026-10-20 审查修复（P2-4）：transformTexture 是 Uint16Array，索引 > 65535 会
+            // **静默回绕**到低位槽位 ⇒ 高斯指向别人的变换。宁可抛错也不要写坏数据。
+            if (nextIdx + num > 0xffff) {
+                throw new Error(`transform palette overflow: nextIdx=${nextIdx} + ${num} > 65535`);
+            }
 
             while (nextIdx + num > data.length / 12) {
                 realloc(width, texture.height * 2);
@@ -109,7 +114,8 @@ class TransformPalette {
         };
 
         this.free = (num = 1) => {
-            nextIdx -= num;
+            // 下界保护：index 0 是 identity，不能被释放；异常路径的多次 free 也不该把它减成负数
+            nextIdx = Math.max(1, nextIdx - num);
             this.version++;
         };
 

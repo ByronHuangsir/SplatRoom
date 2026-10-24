@@ -84,13 +84,15 @@ export const registerLodEvents = (
     const editRelax = () => (globalThis as any).__SPLATROOM_LOD_EDIT_RELAX__ !== false;
 
     /**
-     * 由 `EditHistory` 在 do/undo/redo 之前 await（见那里的注释）：把所有还挂着代理层的
-     * splat 切回全分辨率。
+     * 把所有挂在代理层上的 splat 切回全分辨率。
+     *
+     * 由 `EditHistory` 在 do/undo/redo 之前 await（见那里的注释）：op 的行号是在执行那一刻
+     * 按当前绑定数据数出来的，必须保证执行时绑的是全分辨率。
      *
      * 注意要**先补帧再 await**：静止时本应用按需渲染不出帧，而 `replaceData` 要
      * `waitForRender()`，不补帧就会挂死（M3-3 踩过同一个坑）。
      */
-    events.function('edit.beforeApply', async () => {
+    const restoreFullResolution = async () => {
         const scene = getScene();
         if (!scene) return;
         const splats = scene.getElementsByType(ElementType.splat) as Splat[];
@@ -98,10 +100,28 @@ export const registerLodEvents = (
         if (pending.length === 0) return;
         scene.requestFrames(12);
         for (const s of pending) await s.applyLod(-1);
+    };
+    events.function('edit.beforeApply', restoreFullResolution);
+
+    // 2026-10-20 审查修复（P0-4）：**导出/保存前也要钉住全分辨率**。
+    // 之前导出链路里 grep `applyLod|beforeApply` 零命中 —— tier B/C（≥500 万点）自动开 LOD，
+    // 浏览拉远即切代理层（10%~35% 行、且 `proxyColumns` 丢掉全部 f_rest 列），此时导出
+    // PLY/SPZ/SOG/viewer 或保存 .ssproj，写出去的是**抽稀后的代理数据**，静默数据丢失。
+    events.function('lod.restoreFullResolution', restoreFullResolution);
+
+    // 导出/保存是长异步过程，期间相机一动就可能被 `updateLodSwitching` 切回代理层 ⇒
+    // 导出到一半数据变稀。用一个引用计数把代理层"钉住"，直到调用方收工。
+    let lodPinCount = 0;
+    events.function('lod.pin', () => {
+        lodPinCount++;
+    });
+    events.function('lod.unpin', () => {
+        lodPinCount = Math.max(0, lodPinCount - 1);
     });
 
     events.function('lod.allowProxy', () => {
         if (!autoEnabled) return false;
+        if (lodPinCount > 0) return false;   // 导出/保存期间钉住
         const scene = getScene();
         if (!scene) return false;
         if (scene.lockedRenderMode) return false;
@@ -112,14 +132,22 @@ export const registerLodEvents = (
             const browse = events.invoke('browse.active') === true;
             if (!browse || !editRelax()) return false;
         }
-        const selection = events.invoke('selection.splats') as unknown[] | undefined;
-        if (selection && selection.length > 0) return false;
+        // 有活动选区时不许切代理层：行号会错（选区/删除写在代理行号上）。
+        // ⚠️ `selection.splats` 返回的是 **boolean**（"有没有选中"），不是数组 ——
+        // 旧代码 `selection.length > 0` 对 boolean 恒为 undefined，这道门从来没生效过（2026-10-20 修复）。
+        if (events.invoke('selection.splats') === true) return false;
         return true;
     });
 
     const generateForSplat = async (splat: Splat) => {
         if (!splat?.splatData || splat.splatData.numSplats < LOD_GENERATE_MIN) return;
-        if (generating) return; // one build at a time
+        if (generating) {
+            // 2026-10-20 审查修复（P2-6）：单飞丢弃请求时必须把 `_lodBuildRequested` 复位 ——
+            // 调用方（scene.updateLodSwitching）已经在 fire 之前置了 true，不复位的话这个 splat
+            // 的代理层**永远不会再被请求**（多模型场景第二个模型必现）。
+            (splat as any)._lodBuildRequested = false;
+            return;
+        }
         generating = true;
         try {
             const scene = getScene();
@@ -135,7 +163,17 @@ export const registerLodEvents = (
                 splat.name || 'splat',
                 f => events.fire('progressSet', Math.round(f * 100))
             );
-            if (!splat.scene) return; // splat removed mid-build
+            if (!splat.scene) {
+                // 2026-10-20 审查修复（P1-3）：splat 在构建期间被移除 —— 已经 `assets.add` 的
+                // 代理层必须收走，否则 20M 的 35% 层（数百万点的 GPU/JS 双份）泄漏在 registry 里。
+                for (const b of built) {
+                    try {
+                        b.asset.registry?.remove(b.asset);
+                        b.asset.unload();
+                    } catch { /* ignore */ }
+                }
+                return;
+            }
             splat.setLodAssets(built.map(b => ({ asset: b.asset, numSplats: b.count })));
             events.fire('lod.ready', splat, splat.lodAssets.map(a => a.numSplats));
         } catch (e) {

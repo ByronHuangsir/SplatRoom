@@ -51,6 +51,8 @@ type Pending = {
     onPhase?: (phase: string, ms: number) => void;
     /** M3-2：全程进度上报（phase: 'materialize' | 'permute'，fraction 0..1） */
     onLoadProgress?: (phase: string, fraction: number) => void;
+    /** 2026-10-20：导入期离群点剔除上报 */
+    onOutlierPrune?: (info: { numPruned: number; numRows: number; radiusBefore: number; radiusAfter: number }) => void;
     /** M3-2：请求发出的时刻（算 worker 端到端墙钟用） */
     t0?: number;
     filename: string;
@@ -242,6 +244,17 @@ const handleWorkerMessage = async (e: MessageEvent) => {
         return;
     }
 
+    if (msg.type === 'outlierPrune') {
+        // 2026-10-20：导入期离群点剔除（只在真的删了点时上报）
+        p.onOutlierPrune?.({
+            numPruned: msg.numPruned,
+            numRows: msg.numRows,
+            radiusBefore: msg.radiusBefore,
+            radiusAfter: msg.radiusAfter
+        });
+        return;
+    }
+
     if (msg.type === 'progress') {
         // M3-2：带 phase 的是物化/重排的全程进度；不带的是抽稀进度（旧通道）
         if (msg.phase) {
@@ -298,7 +311,7 @@ export const loadGSplatDataAsync = async (
     const id = ++msgId;
 
     const result = new Promise<LoadResult | null>((resolve, reject) => {
-        pending.set(id, { resolve, reject, pickLod, filename, fileSystem, skipReorder, onProgress: options?.onDecimateProgress, onBudget: options?.onBudget, onPhase: options?.onPhase, onLoadProgress: options?.onLoadProgress, t0: performance.now() });
+        pending.set(id, { resolve, reject, pickLod, filename, fileSystem, skipReorder, onProgress: options?.onDecimateProgress, onBudget: options?.onBudget, onPhase: options?.onPhase, onLoadProgress: options?.onLoadProgress, onOutlierPrune: options?.onOutlierPrune, t0: performance.now() });
         try {
             // `Blob` 是结构化克隆的（引用传递，不复制字节）；transfer 列表为空。
             // 手动预算覆盖在主线程读页面全局，随消息带进 worker（worker 读不到页面全局）。
@@ -311,7 +324,9 @@ export const loadGSplatDataAsync = async (
                 blob,
                 deviceFacts: options?.deviceFacts ?? null,
                 useBudget: !options?.ignoreBudget,
-                budgetOverride: Number((window as any).__SPLATROOM_IMPORT_BUDGET__ ?? 0) || 0
+                budgetOverride: Number((window as any).__SPLATROOM_IMPORT_BUDGET__ ?? 0) || 0,
+                // 2026-10-20：导入期离群点剔除开关（页面全局 `__SPLATROOM_OUTLIER_PRUNE__ = false` 关）
+                outlierPrune: (window as any).__SPLATROOM_OUTLIER_PRUNE__ !== false
             });
         } catch {
             pending.delete(id);

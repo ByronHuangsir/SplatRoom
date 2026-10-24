@@ -124,20 +124,30 @@ const fragmentShader = /* glsl*/ `
         float levelSize;
         float levelAlpha;
 
+        // 网格线宽按屏幕像素封顶（2026-10-21，用户报"旋转时突然色调变化"）：
+        // 世界空间固定线宽（10m 级 2cm / 1m 级 1cm）在小尺度模型近景下会变成占半屏的
+        // 红/蓝/白巨带（模型归一化后 ~17cm、相机 0.24m 时，轴线一根就占半个屏幕），
+        // 旋转时扫入扫出视野，看起来像整体色调突变。
+        // uvDeriv = 每像素对应的 uv 变化量 ⇒ lineWidth / uvDeriv = 屏幕像素宽，
+        // min(原线宽, 上限px × uvDeriv) 即封顶：远处线宽本不足上限时与原行为逐位一致。
+        vec2 uvDerivBase = vec2(length(vec2(ddx.x, ddy.x)), length(vec2(ddx.y, ddy.y)));
+        vec2 axisDeriv10 = uvDerivBase * 0.1;
+        vec2 axisLW = min(vec2(2.0 / 1000.0), vec2(2.0) * axisDeriv10);
+
         // 10m grid with colored main axes
         levelPos = pos * 0.1;
         levelSize = 2.0 / 1000.0;
-        levelAlpha = pristineGrid(levelPos, ddx * 0.1, ddy * 0.1, vec2(levelSize)) * fade;
+        levelAlpha = pristineGrid(levelPos, ddx * 0.1, ddy * 0.1, axisLW) * fade;
         if (levelAlpha > epsilon) {
             vec3 color;
             vec2 loc = abs(levelPos);
-            if (loc.x < levelSize) {
-                if (loc.y < levelSize) {
+            if (loc.x < axisLW.x) {
+                if (loc.y < axisLW.y) {
                     color = vec3(1.0);
                 } else {
                     color = colors[axis1[plane]];
                 }
-            } else if (loc.y < levelSize) {
+            } else if (loc.y < axisLW.y) {
                 color = colors[axis0[plane]];
             } else {
                 color = vec3(0.9);
@@ -150,7 +160,8 @@ const fragmentShader = /* glsl*/ `
         // 1m grid
         levelPos = pos;
         levelSize = 1.0 / 100.0;
-        levelAlpha = pristineGrid(levelPos, ddx, ddy, vec2(levelSize)) * fade;
+        vec2 lineLW1 = min(vec2(levelSize), vec2(2.0) * uvDerivBase);
+        levelAlpha = pristineGrid(levelPos, ddx, ddy, lineLW1) * fade;
         if (levelAlpha > epsilon) {
             gl_FragColor = vec4(vec3(0.7), levelAlpha);
             gl_FragDepth = writeDepth(levelAlpha) ? calcDepth(worldPos) : 1.0;
@@ -160,7 +171,8 @@ const fragmentShader = /* glsl*/ `
         // 0.1m grid
         levelPos = pos * 10.0;
         levelSize = 1.0 / 100.0;
-        levelAlpha = pristineGrid(levelPos, ddx * 10.0, ddy * 10.0, vec2(levelSize)) * fade;
+        vec2 lineLW01 = min(vec2(levelSize), vec2(2.0) * uvDerivBase * 10.0);
+        levelAlpha = pristineGrid(levelPos, ddx * 10.0, ddy * 10.0, lineLW01) * fade;
         if (levelAlpha > epsilon) {
             gl_FragColor = vec4(vec3(0.7), levelAlpha);
             gl_FragDepth = writeDepth(levelAlpha) ? calcDepth(worldPos) : 1.0;

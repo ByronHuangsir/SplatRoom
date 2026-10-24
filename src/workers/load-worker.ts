@@ -24,6 +24,7 @@ import {
 
 import { computeSplatAabb } from '../core/splat-aabb';
 import { importBudget, type DeviceFacts } from '../core/splat-tier';
+import { pruneOutliers } from '../io/outlier-prune';
 import { BlobReadFileSystem } from '../io/read/file-systems';
 import { permuteColumnsInPlace, sortMortonColumnsFast } from '../io/read/morton-fast';
 import { tryMaterializePlyDirect } from '../io/read/ply-direct';
@@ -78,7 +79,7 @@ const requestLod = (id: number, lodCounts: readonly number[]): Promise<number | 
 };
 
 const handleLoad = async (msg: any) => {
-    const { id, filename, inputFormat, skipReorder, blob, deviceFacts, useBudget, budgetOverride } = msg;
+    const { id, filename, inputFormat, skipReorder, blob, deviceFacts, useBudget, budgetOverride, outlierPrune } = msg;
     // M3-2：分阶段计时（探针/进度条共用）。phase 消息在**每个阶段结束时**发一条；
     // 汇总也随 result 带回，主线程探针读 `window.__IMPORT_PHASES__`。
     const phases: Record<string, number> = {};
@@ -184,6 +185,36 @@ const handleLoad = async (msg: any) => {
                 (self as any).postMessage({ id, type: 'cancelled' });
                 return;
             }
+
+            // 离群点剔除（2026-10-20）：极少数漂移点能把 AABB 撑大几十倍，连带把取景、
+            // LOD 距离判据、sceneRadius 一起带偏（实测 1000 个点让 AABB 0.23 → 13.11）。
+            // 刻意保守：只删"到中位中心距离 > p99.9 × 2"的点，且要删的比例 >5% 就整批放弃；
+            // 正常模型实测删 0 个点（零拷贝返回）。开关由主线程读页面全局后随消息传进来。
+            if (outlierPrune !== false && dataTable.columns?.length) {
+                try {
+                    const cols = dataTable.columns.map((c: any) => ({ name: c.name, data: c.data }));
+                    const pruned = pruneOutliers(cols, dataTable.numRows);
+                    if (pruned.numPruned > 0) {
+                        // pruneOutliers 只改它自己那份 map 里的 data（截断 view），要写回原列
+                        for (let i = 0; i < dataTable.columns.length; i++) {
+                            dataTable.columns[i].data = cols[i].data;
+                        }
+                        dataTable.numRows = pruned.numRows;
+                        if (pruned.extent) dataTable.extent = pruned.extent;
+                        (self as any).postMessage({
+                            id,
+                            type: 'outlierPrune',
+                            numPruned: pruned.numPruned,
+                            numRows: pruned.numRows,
+                            radiusBefore: pruned.radiusBefore,
+                            radiusAfter: pruned.radiusAfter
+                        });
+                    }
+                } catch {
+                    // 剔除失败不影响导入（退化为不剔除）
+                }
+            }
+            markPhase('outlierPrune');
 
             // morton 重排：判据与主线程 `loadGSplatData()` 完全一致
             // M3-2：排序/重排用 morton-fast（与库语义逐字节一致的基数排序版，两路径共用）

@@ -1,6 +1,7 @@
 import { SelectOp } from '../core/edit-ops';
 import { Events } from '../core/events';
-import { semanticSelect } from '../geometry/semantic-select';
+// autoTol = 包围盒对角线的 **1%**（全仓唯一定义，见 semantic-select.ts）
+import { autoTol, semanticSelect } from '../geometry/semantic-select';
 import { Scene } from '../scene/scene';
 import { Splat } from '../splat/splat';
 
@@ -22,7 +23,7 @@ class GroundWaterTool {
         let detectSeq = 0; // 防重入：只应用最新一次检测结果
         const params = {
             tolFactor: 0.01,
-            ghostColorTol: 0.18
+            ghostColorTol: 0.102
         };
 
         const setSplat = (s: Splat | null) => {
@@ -34,6 +35,9 @@ class GroundWaterTool {
         const applyPreview = async () => {
             if (!splat) return;
             const seq = ++detectSeq;
+            // distanceTol 量纲：autoTol = 1% 对角线，tolFactor 是相对 0.01 的倍数
+            // ⇒ 面板默认 0.01 → **1% 对角线**（与 semanticSelect 自身的默认值一致）。
+            //   滑块 0.002~0.05 ⇒ 0.2%~5% 对角线。
             const result = await semanticSelect(splat, {
                 region: previewRegion,
                 detect: { distanceTol: autoTol(splat) * params.tolFactor / 0.01 },
@@ -99,23 +103,8 @@ class GroundWaterTool {
     }
 }
 
-/** 包围盒对角线（与 semantic-select 的 autoTol 一致）。 */
-function autoTol(splat: Splat): number {
-    const sd = splat.splatData;
-    const xs = sd.getProp('x') as Float32Array;
-    const ys = sd.getProp('y') as Float32Array;
-    const zs = sd.getProp('z') as Float32Array;
-    const n = sd.numSplats;
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (let i = 0; i < n; i++) {
-        if (xs[i] < minX) minX = xs[i];
-        if (xs[i] > maxX) maxX = xs[i];
-        if (ys[i] < minY) minY = ys[i];
-        if (ys[i] > maxY) maxY = ys[i];
-        if (zs[i] < minZ) minZ = zs[i];
-        if (zs[i] > maxZ) maxZ = zs[i];
-    }
-    return Math.sqrt((maxX - minX) ** 2 + (maxY - minY) ** 2 + (maxZ - minZ) ** 2);
-}
+// （本地 autoTol 已删除：它返回**完整对角线**，与 semantic-select 的同名函数量纲差 100×，
+//  使面板默认 tolFactor=0.01 时 RANSAC 容差 = 100% 对角线 ⇒ 平面拟合退化成"所有点都在同一平面"。
+//  现在统一 import semantic-select 的那份 = 1% 对角线。）
 
 export { GroundWaterTool };

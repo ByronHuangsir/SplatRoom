@@ -1,7 +1,7 @@
 # SplatRoom
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](https://github.com/photographer-huangsir/splatroom)
+[![Version](https://img.shields.io/badge/version-3.24.14-blue.svg)](https://github.com/ByronHuangsir/SplatRoom)
 [![Electron](https://img.shields.io/badge/Electron-Desktop-47848F.svg?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![PlayCanvas](https://img.shields.io/badge/PlayCanvas-2.21.3-EF2D5E.svg)](https://playcanvas.com/)
 
@@ -151,6 +151,13 @@ npm run dist:win
 - **控制菜单**：按 X 唤出底部菜单（模式切换 / 状态栏 / 自动隐藏）；LS / F2 打开设置面板
 
 > 默认键位：A=聚焦、B=全屏、X=菜单、Y=锁高、LB/RB=冲刺/慢速、LT/RT=升降、十字键=档位+FOV、Back=截屏、Start=录制、Home=回出生点。
+
+### 16. 大模型性能与渲染正确性（3.x 主线）
+
+- **双渲染通路**：WebGL2 主线 + WebGPU unified 通路（GPU 同帧排序，默认）
+- **排序根治**：深度键 IEEE754 保序 u32 映射，顶视图错序彻底消除
+- **大模型全链路**：PLY 单遍导入、导入离群点剔除、运动期降级（贡献剔除 + 分辨率阶梯 + LOD 代理层）、状态位脏 span 上传；**1 亿高斯可打开**
+- **环模式选择基于视觉**：单击/框选都以真 2σ 投影椭圆判定，与渲染画出的环逐像素同源
 
 ---
 

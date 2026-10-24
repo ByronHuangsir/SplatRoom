@@ -248,8 +248,10 @@ class SettingsPanel extends Container {
 
         const cameraFlySpeedSlider = new SliderInput({
             class: 'settings-panel-row-slider',
-            min: 0.1,
-            max: 30,
+            // 2026-10-21 用户要求：范围放到 0–100（原 0.1–30，上限 +70），特大场景才够快。
+            // 精度保持 1 位：普通场景常用的 1~5 仍然调得动（0.1 步进），大场景可以直接拉到几十。
+            min: 0,
+            max: 100,
             precision: 1,
             value: 1
         });

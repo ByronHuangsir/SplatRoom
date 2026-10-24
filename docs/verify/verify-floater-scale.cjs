@@ -20,12 +20,26 @@ const path = require('path');
 const puppeteer = require('puppeteer-core');
 
 const { BROWSER_PATH: EDGE , launchPatched: _launchPatched } = require('./lib/browser.cjs');
+const { ensureFixture } = require('./lib/fixture.cjs');
 const URL = process.argv[2] || 'http://localhost:3621/?gpu=webgpu';
 const MODEL = process.argv[3] || 'floater-scale-test.ply';
 const GEN = path.join(__dirname, 'gen-floater-scale-test-splat.cjs');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-const gen = JSON.parse(require('child_process').execFileSync(process.execPath, [GEN, path.join(__dirname, '..', '..', 'dist', MODEL)], { encoding: 'utf8' }));
+// 2026-10-15：已有夹具就复用，别每次都派生生成器（见 lib/fixture.cjs）
+const gen = ensureFixture({
+    gen: GEN,
+    out: path.join(__dirname, '..', '..', 'dist', MODEL),
+    summary: {
+        total: 120008,
+        shell: 120000,
+        shellRadius: 1,
+        strays: 8,
+        strayRadius: 1.4,
+        shellPointSpacing: '0.01023',
+        expected: { floaterDetectorSelects: 8, strayInnerRadius: 1.3, shellRadius: 1 }
+    }
+});
 
 (async () => {
     const logs = [];

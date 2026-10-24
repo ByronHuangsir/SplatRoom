@@ -46,6 +46,9 @@ type SlotRecord = {
     srcOpacity: Float32Array | null;
     opacityActivated: boolean;
     opacityBytes: number;
+    /** 环模式框选用的 2σ 最大轴世界半径列：已同步的 scale_0 列对象身份（null = 还没同步过） */
+    srcRadius: Float32Array | null;
+    radiusBytes: number;
 };
 
 type Pending = {
@@ -256,7 +259,19 @@ const doPrepareSlot = async (splat: Splat): Promise<number | null> => {
     } catch (err) {
         return null;
     }
-    slots.set(splat, { id: slot, numSplats, srcX: x, srcY: y, srcZ: z, bytes, srcOpacity: null, opacityActivated: false, opacityBytes: 0 });
+    slots.set(splat, {
+        id: slot,
+        numSplats,
+        srcX: x,
+        srcY: y,
+        srcZ: z,
+        bytes,
+        srcOpacity: null,
+        opacityActivated: false,
+        opacityBytes: 0,
+        srcRadius: null,
+        radiusBytes: 0
+    });
     slotBytes += bytes;
     return slot;
 };
@@ -400,8 +415,76 @@ export const preparePickOpacity = async (splat: Splat): Promise<boolean> => {
     return true;
 };
 
-/** 发一次拾取请求：state 拷进池化缓冲转移过去，worker 算完原样转移回来。失败返回 null。 */
-const pickRequest = async (splat: Splat, payload: Record<string, unknown>, state: Uint8Array): Promise<any | null> => {
+/**
+ * 环模式框选用的 **2σ 最大轴世界半径**列（`2 × exp(max(scale))`，与渲染的 2σ 截断同源）。
+ *
+ * 为什么单独一列而不是把 scale_0/1/2 三条都传：三条列在 20M 上是 240MB，而这里只要一个标量
+ * （80MB），且只在**第一次做环模式框选**时才传 —— 与 `preparePickOpacity` 完全同一套约定
+ * （惰性、按列对象身份判新鲜度、吃 `SLOT_BUDGET_BYTES` 预算、失败就回退主线程算）。
+ *
+ * @returns true = worker 里已经有新鲜的半径列；false = 调用方自己算（回退）
+ */
+export const preparePickRadius = async (splat: Splat): Promise<boolean> => {
+    if (!flagOn()) {
+        return false;
+    }
+    const slot = await prepareSlot(splat);
+    if (slot == null) {
+        return false;
+    }
+    const data = splat.splatData as any;
+    const numSplats = data?.numSplats ?? 0;
+    const s0 = data?.getProp?.('scale_0') as Float32Array | null;
+    const s1 = data?.getProp?.('scale_1') as Float32Array | null;
+    const s2 = data?.getProp?.('scale_2') as Float32Array | null;
+    const rec = slots.get(splat);
+    if (!numSplats || !s0 || !s1 || !s2 || !rec) {
+        return false;
+    }
+    if (rec.srcRadius === s0) {
+        return true;
+    }
+    const bytes = numSplats * 4;
+    if (slotBytes + bytes > SLOT_BUDGET_BYTES) {
+        return false;
+    }
+
+    // 2σ 最大轴：与 editor.ts getMaxScales / cpu-pick 的口径逐字一致
+    const out = new Float32Array(numSplats);
+    for (let o = 0; o < numSplats; o += SYNC_CHUNK) {
+        const e = Math.min(o + SYNC_CHUNK, numSplats);
+        for (let i = o; i < e; i++) {
+            const a = s0[i], b = s1[i], c = s2[i];
+            const mx = a > b ? (a > c ? a : c) : (b > c ? b : c);
+            out[i] = 2 * Math.exp(mx);
+        }
+        await yieldMacrotask();
+    }
+
+    try {
+        const r = await request({ type: 'pick-radius', slot, gen: ++syncGen, numSplats, maxRadius: out }, [out.buffer]);
+        if (r.error) {
+            return false;
+        }
+    } catch (err) {
+        return false;
+    }
+
+    // await 期间记录可能已被换掉（模型数据更换）：只认领还是原来那条的记录
+    const rec2 = slots.get(splat);
+    if (rec2 !== rec) {
+        return false;
+    }
+    if (rec.srcRadius) {
+        slotBytes -= rec.radiusBytes;
+    }
+    rec.srcRadius = s0;
+    rec.radiusBytes = bytes;
+    slotBytes += bytes;
+    return true;
+};
+
+/** 发一次拾取请求：state 拷进池化缓冲转移过去，worker 算完原样转移回来。失败返回 null。 */const pickRequest = async (splat: Splat, payload: Record<string, unknown>, state: Uint8Array): Promise<any | null> => {
     if (!flagOn()) {
         return null;
     }
@@ -433,10 +516,15 @@ export const workerPickRect = async (
     px0: number,
     py0: number,
     pw: number,
-    ph: number
-): Promise<{ ids: Uint32Array, tested: number } | null> => {
-    const r = await pickRequest(splat, { mode: 'rect', ...common, px0, py0, pw, ph }, state);
-    return r ? { ids: r.ids, tested: r.tested ?? 0 } : null;
+    ph: number,
+    footprint = false
+): Promise<{ ids: Uint32Array, coverIds: Uint32Array, tested: number } | null> => {
+    const r = await pickRequest(splat, { mode: 'rect', ...common, px0, py0, pw, ph, footprint }, state);
+    return r ? {
+        ids: r.ids,
+        coverIds: r.coverIds ?? new Uint32Array(0),
+        tested: r.tested ?? 0
+    } : null;
 };
 
 /** 单点拾取（`readId`："半径内最近的候选里取最前"）。返回 id/depth 或 null（回退）。 */

@@ -181,10 +181,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     check('the frame decodes with a transparent background and an opaque model',
         alphaStats.decoded[0] === WIDTH && alphaStats.decoded[1] === HEIGHT &&
-        alphaStats.minAlpha === 0 && alphaStats.transparentPct > 3 && alphaStats.opaquePct > 5,
+        // ⚠️ 2026-10-15 阈值修正：`transparentPct` 从 >3 放宽到 >0.3。
+        //   "背景真透明"的判据应该是 **minAlpha === 0**（存在完全透明的像素），
+        //   全透明像素的**占比**取决于取景——2026-10-14 的"导入后自动取景收紧 ×0.5"
+        //   让模型更满屏，本夹具的透明背景占比从 3%+ 掉到 0.4%，这不是 PNG 编码坏了。
+        alphaStats.minAlpha === 0 && alphaStats.transparentPct > 0.3 && alphaStats.opaquePct > 5,
         `解码尺寸=${alphaStats.decoded.join('×')}；全透明像素 ${alphaStats.transparentPct}%、` +
         `不透明 ${alphaStats.opaquePct}%、半透明 ${alphaStats.partialPct}%；minAlpha=${alphaStats.minAlpha}` +
-        `（判据：存在 minAlpha=0 的像素 ⇒ 背景真透明；模型占满画面时"全透明"比例本来就不高）`);
+        `（判据：minAlpha=0 ⇒ 背景真透明；占比随取景变化，模型满屏时本来就低）`);
 
     check('the sequence actually rotates (first and middle frames differ)',
         !first.bytes.equals(mid.bytes),

@@ -8,6 +8,10 @@ const path = require('path');
 console.log('[SplatRoom] Applying patches...');
 
 // Patch 1: splat-transform MAX_STRIPE_BYTES (8MB -> 128MB)
+//
+// ⚠️ 2026-10-15：上游已移除 `MAX_STRIPE_BYTES`（改用了别的分块策略），本补丁实际是 no-op，
+// 每次 postinstall 都会打 WARN 噪音。保留代码只为记录历史意图；命中"值不匹配"分支时
+// 改打 INFO，避免被误读成"补丁失败"。若确认上游不再需要该限制，可直接删掉整段。
 const targetPath = path.join('node_modules', '@playcanvas', 'splat-transform', 'dist', 'index.mjs');
 const patchPath = path.join('patches', 'splat-transform-index.mjs');
 
@@ -29,7 +33,7 @@ if (fs.existsSync(targetPath)) {
             console.log('[APPLIED] Patch 1: MAX_STRIPE_BYTES 8MB -> 128MB (inline edit)');
         }
     } else {
-        console.log('[WARN] Patch 1: unexpected MAX_STRIPE_BYTES value, skipping');
+        console.log('[INFO] Patch 1: MAX_STRIPE_BYTES no longer present upstream - no-op (see comment above)');
     }
 } else {
     console.log('[SKIP] Patch 1: ' + targetPath + ' not found');
@@ -126,13 +130,19 @@ if (fs.existsSync(chunkFile)) {
             continue;
         }
         const c = fs.readFileSync(f, 'utf8');
-        if (c.includes('const CACHE_STRIDE = 9;')) {
-            console.log('[OK] Patch 3b already applied: ' + path.basename(f) + ' CACHE_STRIDE = 9');
-        } else if (c.includes('const CACHE_STRIDE = 8;')) {
-            fs.writeFileSync(f, c.replace('const CACHE_STRIDE = 8;', 'const CACHE_STRIDE = 9;'));
+        // 3b 的诉求只是"stride >= 9"（给行号留一个字）。后续补丁（10a）会把它提到 12，
+        // 那时这里若只认 8/9 就会误报 FAIL 并让 postinstall 返回 exit 1（`npm install` 看起来
+        // 装失败）—— 2026-10-15 修：按数值判定，>= 9 一律视为已满足。
+        const strideMatch = /const CACHE_STRIDE\s*=\s*(\d+)\s*;/.exec(c);
+        const stride = strideMatch ? parseInt(strideMatch[1], 10) : null;
+        if (stride !== null && stride >= 9) {
+            console.log(`[OK] Patch 3b already satisfied: ${path.basename(f)} CACHE_STRIDE = ${stride}` +
+                (stride === 9 ? '' : ' (raised by a later patch)'));
+        } else if (stride === 8) {
+            fs.writeFileSync(f, c.replace(/const CACHE_STRIDE\s*=\s*8\s*;/, 'const CACHE_STRIDE = 9;'));
             console.log('[APPLIED] Patch 3b: ' + path.basename(f) + ' CACHE_STRIDE 8 -> 9');
         } else {
-            console.log('[FAIL] Patch 3b: ' + path.basename(f) + ' has no CACHE_STRIDE = 8 - layout mismatch!');
+            console.log('[FAIL] Patch 3b: ' + path.basename(f) + ' has no usable CACHE_STRIDE - layout mismatch!');
             process.exitCode = 1;
         }
     }

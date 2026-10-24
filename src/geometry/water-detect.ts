@@ -37,9 +37,25 @@ interface WaterFeatures {
     specular: number;
 }
 
+/**
+ * SH DC 项 → 线性 RGB。
+ *
+ * ⚠️ 2026-10-15 修正：原来是 `dc * 0.5 + 0.5`，**漏了 SH_C0 系数**，与 3DGS 约定
+ * （也与 `planar-fix.ts`、`heal-inpaint.ts` 里的解码）不一致 ⇒ 颜色对比度被放大
+ * 1/SH_C0 ≈ 3.55×（在 0.5 附近的局部斜率放大 0.5/0.282 ≈ 1.77×），水面判据的
+ * 经验阈值因此整体失真。现在统一为 3DGS 标准式。
+ *
+ * ⚠️ 阈值连带：`ghostColorTol` 默认 0.18 是在**旧解码**的色距空间下标定的，
+ * 已按斜率比换算成 0.102（见 `detectWater` 注释）。`satMax/blueMin/specMin` 是
+ * 色度/能量比判据，无法纯数学等价换算，**需人工复核**（改这里时一并看）。
+ */
 function decodeColor(dc0: number, dc1: number, dc2: number): [number, number, number] {
-    // GSplat 颜色编码：0.5 + 0.5 * value（sRGB 线性）
-    return [dc0 * 0.5 + 0.5, dc1 * 0.5 + 0.5, dc2 * 0.5 + 0.5];
+    const SH_C0 = 0.28209479177387814;
+    return [
+        Math.min(1, Math.max(0, 0.5 + SH_C0 * dc0)),
+        Math.min(1, Math.max(0, 0.5 + SH_C0 * dc1)),
+        Math.min(1, Math.max(0, 0.5 + SH_C0 * dc2))
+    ];
 }
 
 /**
@@ -80,7 +96,8 @@ export function detectWater(
     const satMax = options?.satMax ?? 0.55;
     const blueMin = options?.blueMin ?? 0.06;
     const specMin = options?.specMin ?? 0.02;
-    const ghostColorTol = options?.ghostColorTol ?? 0.18;
+    // 默认 0.102 = 旧值 0.18 × (SH_C0/0.5)：旧值是在漏了 SH_C0 的解码下标定的（见 decodeColor 注释）
+    const ghostColorTol = options?.ghostColorTol ?? 0.102;
 
     const inliers = region.inliers;
     const n = inliers.length;

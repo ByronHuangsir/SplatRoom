@@ -694,6 +694,13 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
         // SOG, SPZ and viewer exports have their own progress UI, other formats use spinner
         const useSpinner = fileType !== 'sog' && fileType !== 'spz' && fileType !== 'htmlViewer' && fileType !== 'packageViewer';
 
+        // 2026-10-20 审查修复（P0-4）：导出**必须**在全分辨率上做。
+        // 之前这条链路 grep `applyLod|beforeApply` 零命中 —— tier B/C（≥500 万点）自动开 LOD，
+        // 浏览拉远即切代理层（10%~35% 行、且丢掉全部 f_rest 列），导出写出去的是抽稀数据。
+        // 恢复全分辨率后还要把代理层"钉住"：导出是长异步过程，期间相机一动又会被切回去。
+        await events.invoke('lod.restoreFullResolution');
+        events.invoke('lod.pin');
+
         if (useSpinner) {
             events.fire('startSpinner');
         }
@@ -891,6 +898,7 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                 });
             }
         } finally {
+            events.invoke('lod.unpin');
             if (useSpinner) {
                 events.fire('stopSpinner');
             }
