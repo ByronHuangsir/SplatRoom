@@ -33,6 +33,7 @@ import { registerSequenceEvents } from './timeline/sequence';
 import { registerTimelineEvents } from './timeline/timeline';
 import { registerTrackManagerEvents } from './timeline/track-manager';
 import { registerToolModules } from './tool-modules';
+import { BendTool } from './tools/bend-tool';
 import { BoxSelection } from './tools/box-selection';
 import { BrushSelection } from './tools/brush-selection';
 import { CropTool } from './tools/crop-tool';
@@ -437,6 +438,7 @@ const main = async () => {
     toolManager.register('scale', new ScaleTool(events, scene));
     toolManager.register('measure', new MeasureTool(events, scene, editorUI.canvasContainer));
     toolManager.register('orient', new OrientTool(events, scene, editorUI.toolsContainer.dom, editorUI.canvasContainer));
+    toolManager.register('bend', new BendTool(events, scene, editorUI.toolsContainer.dom, editorUI.canvasContainer));
     toolManager.register('crop', new CropTool(events, scene, editorUI.canvasContainer));
 
     const boundDimensionsOverlay = new BoundDimensionsOverlay(events, scene, editorUI.canvasContainer);

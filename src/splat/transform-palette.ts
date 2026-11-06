@@ -21,6 +21,9 @@ const width = 512 * 3;
 class TransformPalette {
     getTransform: (index: number, transform: Mat4) => void;
     setTransform: (index: number, transform: Mat4) => void;
+    // 批量写：见实现处的说明（环控制点形变用，一次上传、一次版本 +1）
+    setTransformsBulk: (base: number, values: Float32Array) => void;
+    readonly capacity: number;
     alloc: (num?: number) => number;
     free: (num?: number) => void;
     texture: Texture;
@@ -89,6 +92,39 @@ class TransformPalette {
             texture.upload();
             this.version++;
         };
+
+        /**
+         * 批量写调色板（环控制点形变用）。
+         *
+         * `values` 必须已经是**调色板自己的布局**：每个槽 12 个 float，行主序 3x4：
+         * `[m00,m01,m02,tx, m10,m11,m12,ty, m20,m21,m22,tz]`（与 `setTransform` 写进去的一致）。
+         *
+         * 为什么必须批量：`setTransform` 每调一次就 `texture.upload()` + `version++`。
+         * 一次弯曲要写 环数×轴向档×径向档（默认 32×8×8 = 2048）个槽，逐个调用等于
+         * 2048 次整张纹理上传 —— 拖动时必然卡死。这里只上传一次、只 +1 版本号
+         * （unified 通路的 work buffer 靠这个版本号决定要不要重传，见 scene.ts 的
+         * `ensureUnifiedTransformRefresh`，多次 +1 也不会错，但会白白多传一遍）。
+         */
+        this.setTransformsBulk = (base: number, values: Float32Array) => {
+            if (values.length % 12 !== 0) {
+                throw new Error(`setTransformsBulk: values.length=${values.length} 不是 12 的整数倍`);
+            }
+            const num = values.length / 12;
+            if (base < 0 || base + num > 0xffff) {
+                throw new Error(`setTransformsBulk: 槽位越界 base=${base} num=${num}（上限 65535）`);
+            }
+            while (base + num > data.length / 12) {
+                realloc(width, texture.height * 2);
+            }
+            data.set(values, base * 12);
+            texture.upload();
+            this.version++;
+        };
+
+        // 还剩多少槽（调用方 alloc 前先自检，避免 alloc 里抛错时留下了半写好的索引）
+        Object.defineProperty(this, 'capacity', { get() {
+            return 0xffff - nextIdx;
+        } });
 
         // index of the next available matrix. index 0 is identity.
         let nextIdx = 1;

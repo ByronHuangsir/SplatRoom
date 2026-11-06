@@ -697,5 +697,19 @@
   "select-toolbar.rangeCacheTooLarge": "이 모델은 너무 커서 범위를 실시간으로 다시 자를 수 없습니다. 슬라이더를 움직이면 모든 가우시안을 다시 계산하므로 잠시 기다려 주세요.",
   "panel.floater.tooLarge": "{{n}}개의 가우시안: 자동 감지는 약 {{sec}}초 동안 멈추므로 일시 중지했습니다(슬라이더는 계속 반응합니다). \"선택만\" 또는 \"플로터 제거\"를 누르면 그때 계산합니다.",
   "popup.exportOutOfMemory": "메모리가 부족해 저장하지 못했습니다: 이 모델은 약 {{size}} GB가 필요합니다. 먼저 선택해 범위를 좁히거나, 모델을 잘라내거나, PLY / Splat 형식(디스크에 직접 기록)을 사용하세요.",
-  "popup.exportLargeConfirm": "이 내보내기는 일시적으로 큰 메모리를 할당합니다: 임시 메모리 약 {{size}} GB, 약 {{sec}}초. 계속할까요?"
+  "popup.exportLargeConfirm": "이 내보내기는 일시적으로 큰 메모리를 할당합니다: 임시 메모리 약 {{size}} GB, 약 {{sec}}초. 계속할까요?",
+  "bend.hint": "가느다란 줄기를 따라 제어점을 2개 이상 찍은 뒤 생성하세요. 링을 선택해 드래그하면 휘어집니다. 0번 링은 고정 앵커입니다.",
+  "bend.rings": "링 수",
+  "bend.radius": "영향 반경",
+  "bend.build": "생성",
+  "bend.apply": "적용",
+  "bend.clear": "지우기",
+  "bend.load-path": "경로 불러오기",
+  "bend.ready": "링 준비 완료: 링을 클릭한 뒤 드래그하세요",
+  "bend.no-splat": "먼저 모델을 선택하세요",
+  "bend.nothing-in-radius": "영향 반경 안에 가우시안이 없습니다: 반경을 늘리세요",
+  "bend.too-many-slots": "이 영역에는 이미 변환이 있습니다(또는 너무 넓습니다). 먼저 적용하거나 링 수 / 반경을 줄이세요.",
+  "bend.path-loaded": "경로를 불러왔습니다: 미리보기를 확인한 뒤 적용하세요",
+  "bend.path-load-failed": "경로 파일을 읽을 수 없습니다(source / target 점 배열 필요)",
+  "tooltip.bottom-toolbar.bend": "휘기(링 제어점)"
 }

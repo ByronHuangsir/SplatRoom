@@ -498,6 +498,94 @@ class SplatsTransformOp {
     }
 }
 
+/**
+ * 环控制点形变（bend）的调色板 op。
+ *
+ * 与 `SplatsTransformOp` 的区别：那个 op 是"一个矩阵套一批行"（`paletteMap: 旧索引 -> 新索引`），
+ * 而弯曲需要**每行指向不同的槽**（槽 = 环号 × 轴向档 × 径向档），所以这里直接存
+ * 每行的旧索引与新索引，不存映射表。
+ *
+ * 撤销只需要还原索引 + `free(count)`（矩阵槽是 LIFO 栈，旧的槽位内容没被覆盖就还在）；
+ * 但**重做**要重写矩阵 —— 因为 free 之后这些槽可能被别的 op 复用并改写。所以矩阵要留着。
+ *
+ * `do()` 里会重新 `alloc(count)` 并校验拿到的 base 与本 op 记录的 base 一致：调色板是
+ * 后缀栈分配（`alloc` 返回 nextIdx、`free` 减 nextIdx），历史按顺序 do/undo/redo 时必然
+ * 一致；一旦不一致说明有别的代码在栈中间插了一刀，这时**宁可抛错**也不要让高斯静默
+ * 跳到无关变换上。
+ */
+class BendPaletteOp {
+    name = 'bendPalette';
+
+    splat: Splat;
+    base: number;
+    count: number;
+    rows: Uint32Array;
+    prevIdx: Uint16Array;
+    nextIdx: Uint16Array;
+    matrices: Float32Array;
+
+    constructor(options: {
+        splat: Splat,
+        base: number,
+        count: number,
+        rows: Uint32Array,
+        prevIdx: Uint16Array,
+        nextIdx: Uint16Array,
+        matrices: Float32Array
+    }) {
+        this.splat = options.splat;
+        this.base = options.base;
+        this.count = options.count;
+        this.rows = options.rows;
+        this.prevIdx = options.prevIdx;
+        this.nextIdx = options.nextIdx;
+        this.matrices = options.matrices;
+    }
+
+    private writeIndices(useNext: boolean) {
+        const { splat, rows, prevIdx, nextIdx } = this;
+        const indices = splat.transformTexture.lock() as Uint16Array;
+        const src = useNext ? nextIdx : prevIdx;
+        for (let i = 0; i < rows.length; i++) {
+            indices[rows[i]] = src[i];
+        }
+        splat.transformTexture.unlock();
+    }
+
+    async do() {
+        const { splat, base, count, matrices } = this;
+
+        const allocated = splat.transformPalette.alloc(count);
+        if (allocated !== base) {
+            // 栈被别的东西动过：把刚分配的原样还回去，然后大声失败
+            splat.transformPalette.free(count);
+            throw new Error(`BendPaletteOp: 调色板分配位置漂移（期望 ${base}，实际 ${allocated}）`);
+        }
+
+        splat.transformPalette.setTransformsBulk(base, matrices);
+        this.writeIndices(true);
+
+        await splat.updatePositions();
+    }
+
+    async undo() {
+        const { splat, count } = this;
+
+        this.writeIndices(false);
+        splat.transformPalette.free(count);
+
+        await splat.updatePositions();
+    }
+
+    destroy() {
+        this.splat = null;
+        this.rows = null;
+        this.prevIdx = null;
+        this.nextIdx = null;
+        this.matrices = null;
+    }
+}
+
 class PlacePivotOp {
     name = 'setPivot';
     pivot: Pivot;
@@ -817,6 +905,7 @@ export {
     ResetOp,
     EntityTransformOp,
     SplatsTransformOp,
+    BendPaletteOp,
     PlacePivotOp,
     ShapeTransformOp,
     ShapeTransformState,

@@ -697,5 +697,19 @@
   "select-toolbar.rangeCacheTooLarge": "这个模型太大，范围无法实时重切：拖动滑块会逐点重算，请稍等一下。",
   "panel.floater.tooLarge": "模型有 {{n}} 个高斯：自动检测大约要卡住 {{sec}} 秒，已暂停（拖动滑块不再卡）。点「仅选中」或「移除浮云」会现场计算。",
   "popup.exportOutOfMemory": "内存不够，保存失败：这个模型大约需要 {{size}} GB，浏览器分配不出来。可以先用框选/裁剪缩小范围再导出（选中后再导出），或改用 PLY / Splat 格式（它们是边算边写盘的，不会一次性占满内存）。",
-  "popup.exportLargeConfirm": "这个导出过程中会有一次性的大块内存分配：预计约 {{size}} GB 临时内存、大约 {{sec}} 秒。现在继续吗？"
+  "popup.exportLargeConfirm": "这个导出过程中会有一次性的大块内存分配：预计约 {{size}} GB 临时内存、大约 {{sec}} 秒。现在继续吗？",
+  "bend.hint": "沿细柄点几下放控制点（≥2 个），再「生成」；点中某一环拖动即可弯曲。第 0 环是锚点。",
+  "bend.rings": "环数",
+  "bend.radius": "影响半径",
+  "bend.build": "生成",
+  "bend.apply": "提交",
+  "bend.clear": "清空",
+  "bend.load-path": "读入路径",
+  "bend.ready": "环已生成：点一个环，然后拖动它",
+  "bend.no-splat": "请先选中一个模型",
+  "bend.nothing-in-radius": "影响半径内没有高斯：把它调大",
+  "bend.too-many-slots": "该区域已有变换（或范围太大）。请先应用那些变换，或减小环数 / 半径。",
+  "bend.path-loaded": "路径已读入：检查预览后提交",
+  "bend.path-load-failed": "路径文件读不出来（需要 source / target 两组点）",
+  "tooltip.bottom-toolbar.bend": "弯曲（环控制点）"
 }

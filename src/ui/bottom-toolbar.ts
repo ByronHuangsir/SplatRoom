@@ -4,6 +4,7 @@ import { i18n } from './localization';
 import { MenuPanel } from './menu-panel';
 import { Events } from '../core/events';
 import { ShortcutManager } from '../core/shortcut-manager';
+import bendSvg from './svg/bend.svg';
 import healSvg from './svg/heal.svg';
 import measureSvg from './svg/measure.svg';
 import orientSvg from './svg/orient.svg';
@@ -279,6 +280,12 @@ class BottomToolbar extends Container {
             class: 'bottom-toolbar-tool'
         });
 
+        // 环控制点形变（细柄弯曲）
+        const bend = new Button({
+            id: 'bottom-toolbar-bend',
+            class: 'bottom-toolbar-tool'
+        });
+
         const coordSpace = new Button({
             id: 'bottom-toolbar-coord-space',
             class: 'bottom-toolbar-toggle',
@@ -301,6 +308,7 @@ class BottomToolbar extends Container {
         heal.dom.appendChild(createSvg(healSvg));
         measure.dom.appendChild(createSvg(measureSvg));
         orient.dom.appendChild(createSvg(orientSvg));
+        bend.dom.appendChild(createSvg(bendSvg));
         // crop.dom.appendChild(createSvg(cropSvg));
 
         this.append(undo);
@@ -324,6 +332,7 @@ class BottomToolbar extends Container {
         this.append(new Element({ class: 'bottom-toolbar-separator' }));
         this.append(measure);
         this.append(orient);
+        this.append(bend);
         this.append(coordSpace);
         this.append(origin);
 
@@ -341,6 +350,7 @@ class BottomToolbar extends Container {
         scale.dom.addEventListener('click', () => events.fire('tool.scale'));
         measure.dom.addEventListener('click', () => events.fire('tool.measure'));
         orient.dom.addEventListener('click', () => events.fire('tool.orient'));
+        bend.dom.addEventListener('click', () => events.fire('tool.bend'));
         coordSpace.dom.addEventListener('click', () => events.fire('tool.toggleCoordSpace'));
         origin.dom.addEventListener('click', () => events.fire('pivot.toggleOrigin'));
 
@@ -363,6 +373,7 @@ class BottomToolbar extends Container {
             scale.class[toolName === 'scale' ? 'add' : 'remove']('active');
             measure.class[toolName === 'measure' ? 'add' : 'remove']('active');
             orient.class[toolName === 'orient' ? 'add' : 'remove']('active');
+            bend.class[toolName === 'bend' ? 'add' : 'remove']('active');
         });
 
         events.on('tool.coordSpace', (space: 'local' | 'world') => {
@@ -387,6 +398,7 @@ class BottomToolbar extends Container {
         tooltips.register(scale, tooltip('tooltip.bottom-toolbar.scale', 'tool.scaleShortcut'));
         tooltips.register(measure, tooltip('tooltip.bottom-toolbar.measure'));
         tooltips.register(orient, tooltip('tooltip.bottom-toolbar.orient'));
+        tooltips.register(bend, tooltip('tooltip.bottom-toolbar.bend'));
         tooltips.register(coordSpace, tooltip('tooltip.bottom-toolbar.local-space', 'tool.toggleCoordSpace'));
         tooltips.register(origin, tooltip('tooltip.bottom-toolbar.bounding-box-center'));
     }

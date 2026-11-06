@@ -697,5 +697,19 @@
   "select-toolbar.rangeCacheTooLarge": "Este modelo é grande demais para recortar o intervalo em tempo real: ao ajustar, todas as gaussianas são recalculadas, então leve um instante.",
   "panel.floater.tooLarge": "{{n}} gaussianas: uma detecção automática travaria o app por cerca de {{sec}}s, então está pausada (os controles continuam respondendo). Clique em «Somente selecionar» ou «Remover flutuantes» para calcular na hora.",
   "popup.exportOutOfMemory": "Memória insuficiente para salvar: este modelo precisa de cerca de {{size}} GB. Exporte uma seleção menor (selecione primeiro), recorte o modelo ou use o formato PLY / Splat (gravam direto no disco).",
-  "popup.exportLargeConfirm": "Esta exportação faz grandes alocações de memória pontuais: cerca de {{size}} GB de memória temporária e aproximadamente {{sec}}s. Continuar?"
+  "popup.exportLargeConfirm": "Esta exportação faz grandes alocações de memória pontuais: cerca de {{size}} GB de memória temporária e aproximadamente {{sec}}s. Continuar?",
+  "bend.hint": "Clique ao longo do caule para colocar pontos de controle (2 ou mais), depois Gerar; clique num anel e arraste para curvar. O anel 0 é a âncora.",
+  "bend.rings": "Anéis",
+  "bend.radius": "Raio de efeito",
+  "bend.build": "Gerar",
+  "bend.apply": "Aplicar",
+  "bend.clear": "Limpar",
+  "bend.load-path": "Carregar caminho",
+  "bend.ready": "Anéis prontos: clique num anel e arraste",
+  "bend.no-splat": "Selecione um modelo primeiro",
+  "bend.nothing-in-radius": "Nenhum gaussiano dentro do raio de efeito: aumente-o",
+  "bend.too-many-slots": "Esta área já tem transformações (ou é grande demais). Aplique-as ou reduza anéis / raio.",
+  "bend.path-loaded": "Caminho carregado: verifique a prévia e aplique",
+  "bend.path-load-failed": "Não foi possível ler o arquivo (esperados arrays source / target)",
+  "tooltip.bottom-toolbar.bend": "Curvar (anéis de controle)"
 }

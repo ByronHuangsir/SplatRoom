@@ -697,5 +697,19 @@
   "select-toolbar.rangeCacheTooLarge": "This model is too large for a live range re-cut: adjusting the range recomputes every gaussian, so give it a moment.",
   "panel.floater.tooLarge": "{{n}} gaussians: an automatic detection pass would freeze the app for about {{sec}}s, so it is paused (moving sliders stays responsive). Press \"Select only\" or \"Remove floaters\" to compute it on demand.",
   "popup.exportOutOfMemory": "Not enough memory to save: this model needs about {{size}} GB and the browser could not allocate it. Try exporting a smaller selection (select first, then \"Export selected\"), crop the model, or use the PLY / Splat format (those stream straight to disk).",
-  "popup.exportLargeConfirm": "This export makes large one-off memory allocations: about {{size}} GB of temporary memory and roughly {{sec}}s. Continue?"
+  "popup.exportLargeConfirm": "This export makes large one-off memory allocations: about {{size}} GB of temporary memory and roughly {{sec}}s. Continue?",
+  "bend.hint": "Click along the stalk to place control points (2 or more), then Generate; click a ring and drag to bend. Ring 0 is the anchor.",
+  "bend.rings": "Rings",
+  "bend.radius": "Affect radius",
+  "bend.build": "Generate",
+  "bend.apply": "Apply",
+  "bend.clear": "Clear",
+  "bend.load-path": "Load Path",
+  "bend.ready": "Rings ready: click a ring, then drag it",
+  "bend.no-splat": "Select a model first",
+  "bend.nothing-in-radius": "No gaussians inside the affect radius: increase it",
+  "bend.too-many-slots": "This region already carries transforms (or is too large). Apply those first, or lower Rings / Radius.",
+  "bend.path-loaded": "Path loaded: check the preview, then Apply",
+  "bend.path-load-failed": "Could not read that path file (expected source / target point arrays)",
+  "tooltip.bottom-toolbar.bend": "Bend (ring control points)"
 }

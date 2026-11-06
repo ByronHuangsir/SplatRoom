@@ -1,0 +1,7 @@
+<svg width="38" height="38" viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M10 30C13 30 13 20 17 20C21 20 21 30 25 30" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+<ellipse cx="17" cy="20" rx="5" ry="1.8" stroke="currentColor" stroke-width="1.2"/>
+<circle cx="10" cy="30" r="2.2" fill="currentColor"/>
+<circle cx="17" cy="20" r="2.2" fill="currentColor" fill-opacity="0.45"/>
+<circle cx="25" cy="30" r="2.2" fill="currentColor" fill-opacity="0.45"/>
+</svg>
