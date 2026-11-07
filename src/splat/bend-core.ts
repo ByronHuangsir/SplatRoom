@@ -59,6 +59,22 @@ const mulAffine = (a: Float32Array, b: Float32Array, out: Float32Array) => {
     return out;
 };
 
+// 刚体仿射的逆（[R|t] -> [R^T | -R^T t]）。旋转部分必须正交，所以直接转置即可，
+// 比通用 4x4 求逆稳且便宜。
+const invertRigid = (m: Float32Array, out: Float32Array) => {
+    const r00 = m[0], r01 = m[1], r02 = m[2];
+    const r10 = m[4], r11 = m[5], r12 = m[6];
+    const r20 = m[8], r21 = m[9], r22 = m[10];
+    const tx = m[3], ty = m[7], tz = m[11];
+    out[0] = r00; out[1] = r10; out[2] = r20;
+    out[4] = r01; out[5] = r11; out[6] = r21;
+    out[8] = r02; out[9] = r12; out[10] = r22;
+    out[3] = -(r00 * tx + r10 * ty + r20 * tz);
+    out[7] = -(r01 * tx + r11 * ty + r21 * tz);
+    out[11] = -(r02 * tx + r12 * ty + r22 * tz);
+    return out;
+};
+
 // 绕 pivot 旋转 q 的仿射
 const rotAbout = (pivot: Vec3, q: Quat, out: Float32Array) => {
     const { x, y, z, w } = q;
@@ -118,30 +134,6 @@ const rotationOf = (m: Float32Array, out: Quat) => {
         out.y = (m12 + m21) / s;
         out.z = 0.25 * s;
     }
-    out.normalize();
-    return out;
-};
-
-// 四元数 slerp（自己实现：不依赖 playcanvas 的具体方法名，两个方向都稳）
-const slerpInto = (q0: Quat, q1: Quat, t: number, out: Quat) => {
-    const { x, y, z, w } = q0;
-    let bx = q1.x, by = q1.y, bz = q1.z, bw = q1.w;
-    let cosom = x * bx + y * by + z * bz + w * bw;
-    if (cosom < 0) {
-        cosom = -cosom;
-        bx = -bx; by = -by; bz = -bz; bw = -bw;
-    }
-    let s0: number, s1: number;
-    if (1 - cosom > 1e-6) {
-        const omega = Math.acos(cosom);
-        const sinom = Math.sin(omega);
-        s0 = Math.sin((1 - t) * omega) / sinom;
-        s1 = Math.sin(t * omega) / sinom;
-    } else {
-        s0 = 1 - t;
-        s1 = t;
-    }
-    out.set(x * s0 + bx * s1, y * s0 + by * s1, z * s0 + bz * s1, w * s0 + bw * s1);
     out.normalize();
     return out;
 };
@@ -580,7 +572,9 @@ class BendPath {
         const n = Math.min(this.rings.length, targets.length);
         const id = identity();
 
-        // 目标折线的切线
+        // 目标折线的切线：先保证相邻切线方向连续。
+        // 若某处切线突然反向，两环之间的相对变换就是一次接近 180° 的旋转，
+        // 螺旋插值会把中间段甩得很远（"高斯飞出去"的另一个来源）。
         const tgtTan: Vec3[] = [];
         for (let i = 0; i < n; i++) {
             const a = targets[Math.max(0, i - 1)];
@@ -589,7 +583,11 @@ class BendPath {
             if (d.lengthSq() < 1e-18) {
                 d.copy(this.tangents[i] ?? new Vec3(0, 1, 0));
             }
-            tgtTan.push(d.normalize());
+            d.normalize();
+            if (tgtTan.length > 0 && d.dot(tgtTan[tgtTan.length - 1]) < 0) {
+                d.mulScalar(-1);
+            }
+            tgtTan.push(d);
         }
 
         // 逐环：把源环的 (位置, 切线) 对齐到目标的 (位置, 切线)
@@ -642,52 +640,51 @@ class BendPath {
      */
     buildMatrices(ringMats: Float32Array[], oldMats: Float32Array[], out: Float32Array) {
         const n = this.rings.length;
-        const slotCount = n * AXIAL_BINS * RADIAL_BINS;
         const id = new Float32Array(12);
         id[0] = id[5] = id[10] = 1;
 
-        // 先把每环矩阵分解成 (旋转四元数, 平移) 便于插值
-        const qR = new Quat();
-        const tR = new Vec3();
-        const ringQ: Quat[] = [];
-        const ringT: Vec3[] = [];
-        for (let i = 0; i < n; i++) {
-            const m = ringMats[i] ?? id;
-            rotationOf(m, qR);
-            ringQ.push(qR.clone());
-            ringT.push(new Vec3(m[3], m[7], m[11]));
-        }
-
-        const qA = new Quat();
-        const qB = new Quat();
-        const qOut = new Quat();
-        const tOut = new Vec3();
         const tmp = new Float32Array(12);
         const tmp2 = new Float32Array(12);
         const tmp3 = new Float32Array(12);
+        const rel = new Float32Array(12);
+        const pow = new Float32Array(12);
 
         let slot = 0;
         for (let k = 0; k < oldMats.length; k++) {
             const old = oldMats[k] ?? id;
             for (let i = 0; i < n; i++) {
+                const Ti = ringMats[i] ?? id;
+                const Tj = ringMats[Math.min(n - 1, i + 1)] ?? id;
+                // 第 i 环 → 第 i+1 环的**相对**变换，以及它的分数次幂
+                // D = T_{i+1} ∘ T_i^{-1}；T(w) = D^w ∘ T_i
+                const same = i === n - 1;
+                if (!same) {
+                    invertRigid(Ti, tmp3);
+                    mulAffine(Tj, tmp3, rel);
+                }
+
                 for (let a = 0; a < AXIAL_BINS; a++) {
-                    // 轴向上，第 i 环 ~ 第 i+1 环之间线性混合
-                    const wa = n > 1 ? a / (AXIAL_BINS - 1) : 0;
-                    qA.copy(ringQ[i]);
-                    qB.copy(ringQ[Math.min(n - 1, i + 1)]);
-                    slerpInto(qA, qB, wa, qOut);
-                    tOut.lerp(ringT[i], ringT[Math.min(n - 1, i + 1)], wa);
+                    const wa = same || n < 2 ? 0 : a / (AXIAL_BINS - 1);
+                    if (wa === 0) {
+                        tmp2.set(Ti);
+                    } else {
+                        // 螺旋插值：**不能**把两个绝对矩阵的旋转 slerp、平移 lerp 直接混。
+                        // 绝对矩阵的平移量 t = P - R·P 正比于"旋转中心离局部原点的距离"；
+                        // 这份数据物体中心离局部原点约 0.10 m、一根柄只有 0.03 m，
+                        // 线性混出来的中间变换会把高斯甩到几十厘米外（实测"弯曲部分飞出去"）。
+                        rigidPower(rel, wa, pow);
+                        mulAffine(pow, Ti, tmp2);
+                    }
 
                     for (let r = 0; r < RADIAL_BINS; r++) {
                         // 径向：0 = 轴线（全量形变），RADIAL_BINS-1 = 边缘（归零）
                         const f = 1 - smoothstep(r / (RADIAL_BINS - 1));
                         // 用**刚体的分数次幂**做衰减（见 rigidPower 的说明）：
                         // 既不会把高斯整体缩小，位移也随 f 单调
-                        toAffine(qOut, tOut, tmp);
-                        rigidPower(tmp, f, tmp2);
+                        rigidPower(tmp2, f, tmp);
                         // 叠加该行原有的调色板变换
                         const dst = slot * 12;
-                        const m = mulAffine(tmp2, old, tmp3);
+                        const m = mulAffine(tmp, old, tmp3);
                         for (let j = 0; j < 12; j++) {
                             out[dst + j] = m[j];
                         }

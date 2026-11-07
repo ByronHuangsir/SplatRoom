@@ -239,6 +239,13 @@ const main = async () => {
             `version ${versionBeforeJson} -> ${afterJson.paletteVersion}`);
 
         // 只在 bend 自己的工具条里找状态文本（别的工具的工具条虽然隐藏但仍在 DOM 里）
+        // 飞出去检查：受影响高斯的位移上界必须和模型尺度同量级
+        // （轴向插值用绝对矩阵线性混合时，会甩到模型尺度的十几倍）
+        const afterJsonState = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        check('形变后没有高斯被甩出去',
+            Number.isFinite(afterJsonState.maxDisp) && afterJsonState.maxDisp > 0 && afterJsonState.maxDisp < scale,
+            `maxDisp=${(afterJsonState.maxDisp * 1000).toFixed(2)} mm，模型主轴长 ${(scale * 1000).toFixed(1)} mm`);
+
         const statusText = await page.evaluate(() => {
             const el = document.querySelector('.bend-status');
             return el ? (el.textContent ?? '').trim() : '';

@@ -835,6 +835,7 @@ class BendTool {
          */
         events.function('bend.state', () => {
             const ringsScreen: number[][] = [];
+            let maxDisp = 0;
             if (current) {
                 const cw = canvasContainer.dom.clientWidth;
                 const ch = canvasContainer.dom.clientHeight;
@@ -844,6 +845,31 @@ class BendTool {
                     scene.camera.worldToScreen(v, sp);
                     ringsScreen.push([sp.x * cw, sp.y * ch]);
                 }
+
+                // 位移上界：抽一批受影响的高斯，按各自槽矩阵算"会被搬到多远"。
+                // 这是"弯曲部分飞出去"这类问题的直接观测量（2026-11-07 实测到过一次：
+                // 轴向用绝对矩阵线性插值时，中间档把高斯甩到 90 mm 外）。
+                const { splatData } = current.splat;
+                const px = splatData.getProp('x') as Float32Array;
+                const py = splatData.getProp('y') as Float32Array;
+                const pz = splatData.getProp('z') as Float32Array;
+                const indices = current.splat.transformTexture.lock() as Uint16Array;
+                const step = Math.max(1, Math.floor(current.rows.length / 2000));
+                for (let r = 0; r < current.rows.length; r += step) {
+                    const row = current.rows[r];
+                    const slot = indices[row];
+                    if (!slot) {
+                        continue;
+                    }
+                    current.splat.transformPalette.getTransform(slot, mat4);
+                    const m = mat4ToRows(mat4);
+                    const x = px[row], y = py[row], z = pz[row];
+                    const mx = m[0] * x + m[1] * y + m[2] * z + m[3];
+                    const my = m[4] * x + m[5] * y + m[6] * z + m[7];
+                    const mz = m[8] * x + m[9] * y + m[10] * z + m[11];
+                    maxDisp = Math.max(maxDisp, Math.hypot(mx - x, my - y, mz - z));
+                }
+                current.splat.transformTexture.unlock();
             }
             return {
                 active,
@@ -852,6 +878,7 @@ class BendTool {
                 rings: current ? current.path.length : 0,
                 selected: selectedRing,
                 dirty: current ? current.dirty : false,
+                maxDisp,
                 ringsScreen
             };
         });

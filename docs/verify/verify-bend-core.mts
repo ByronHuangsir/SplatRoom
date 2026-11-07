@@ -185,6 +185,80 @@ for (let i = 0; i < RINGS; i++) {
 }
 check('目标折线通道：源环 → 目标环（< 1e-6）', worstTarget < 1e-6, `maxErr=${worstTarget.toExponential(2)}`);
 
+// ---- 7) 远离原点：插值不能把高斯甩出去（2026-11-07 实测 bug 的回归）----
+//
+// 真实数据里物体中心离局部原点约 0.10 m，一根柄只有 0.03 m。第一版实现用
+// "旋转 slerp + 平移 lerp" 直接混**绝对**矩阵：绝对矩阵的平移量 t = P - R·P
+// 正比于"旋转中心离原点的距离"，混出来的中间变换会把高斯甩到几十厘米外。
+// 现在改成螺旋插值 T(w) = D^w ∘ T_i（D 是相邻环的相对变换），下面这几条盯着它。
+{
+    const C = new Vec3(0.15, -0.35, 0.42);
+    const far = new BendPath([
+        C.clone(),
+        C.clone().add(new Vec3(0, 0.05, 0)),
+        C.clone().add(new Vec3(0, 0.1, 0))
+    ], RINGS, RADIUS);
+
+    const farRings: Float32Array[] = [];
+    for (let i = 0; i < RINGS; i++) {
+        const m = new Float32Array(12);
+        m[0] = m[5] = m[10] = 1;
+        farRings.push(m);
+    }
+
+    // 拖第 7 环，绕第 6 环转 90°
+    const pivotFar = far.rings[HANDLE - 1];
+    const y6f = far.rings[HANDLE - 1].y;
+    const y7f = far.rings[HANDLE].y;
+    const targetFar = new Vec3(pivotFar.x + (y7f - y6f), pivotFar.y, pivotFar.z);
+    far.ringTransformsFromHandle(farRings, HANDLE, targetFar, farRings);
+
+    const farMats = new Float32Array(slotCount * 12);
+    far.buildMatrices(farRings, [farRings[0]], farMats);
+    const farSlot = (ring: number, axial: number, radial: number) =>
+        farMats.subarray(((ring * AXIAL_BINS + axial) * RADIAL_BINS + radial) * 12,
+            ((ring * AXIAL_BINS + axial) * RADIAL_BINS + radial) * 12 + 12);
+
+    // 7a) 轴向两端必须精确落在环矩阵上
+    let endErr = 0;
+    for (let i = 0; i < RINGS - 1; i++) {
+        const m0 = farSlot(i, 0, 0);
+        const m1 = farSlot(i, AXIAL_BINS - 1, 0);
+        for (let j = 0; j < 12; j++) {
+            endErr = Math.max(endErr, Math.abs(m0[j] - farRings[i][j]));
+            endErr = Math.max(endErr, Math.abs(m1[j] - farRings[i + 1][j]));
+        }
+    }
+    check('远离原点：轴向插值两端精确等于环矩阵', endErr < 1e-5, `maxErr=${endErr.toExponential(2)}`);
+
+    // 7b) 任何槽都不能把环心甩出去（合法上限：2·柄长都不该超过）
+    let maxDisp = 0;
+    for (let i = 0; i < RINGS; i++) {
+        for (let a = 0; a < AXIAL_BINS; a++) {
+            for (let r = 0; r < RADIAL_BINS; r++) {
+                const m = farSlot(i, a, r);
+                const moved = applyM(m, far.rings[i]);
+                maxDisp = Math.max(maxDisp, moved.distance(far.rings[i]));
+            }
+        }
+    }
+    const legitMax = 2 * far.totalLength();
+    check('远离原点：不会有高斯被甩到远处', maxDisp < legitMax,
+        `maxDisp=${(maxDisp * 1000).toFixed(2)} mm < 上限 ${(legitMax * 1000).toFixed(0)} mm`);
+
+    // 7c) 相邻轴向档之间位移要连续（不能跳变）
+    let maxJump = 0;
+    for (let i = 0; i < RINGS; i++) {
+        for (let a = 0; a < AXIAL_BINS - 1; a++) {
+            const p0 = applyM(farSlot(i, a, 0), far.rings[i]);
+            const p1 = applyM(farSlot(i, a + 1, 0), far.rings[i]);
+            maxJump = Math.max(maxJump, p0.distance(p1));
+        }
+    }
+    check('远离原点：相邻轴向档位移连续', maxJump < far.totalLength() / 4,
+        `maxJump=${(maxJump * 1000).toFixed(2)} mm < ${(far.totalLength() / 4 * 1000).toFixed(0)} mm`);
+}
+
 // ---- 6) 调色板布局一致性：把源文件里写死的布局与 core 的约定对齐 ----
 const core = readFileSync(join(REPO, 'src', 'splat', 'bend-core.ts'), 'utf8');
 check('bend-core 用行主序 3x4 布局（与 transform-palette / export 一致）',
