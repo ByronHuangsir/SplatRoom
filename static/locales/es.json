@@ -698,7 +698,7 @@
   "panel.floater.tooLarge": "{{n}} gaussianas: una detección automática bloquearía la app unos {{sec}}s, así que está en pausa (los deslizadores siguen respondiendo). Pulsa «Solo seleccionar» o «Quitar flotantes» para calcularla al momento.",
   "popup.exportOutOfMemory": "No hay memoria suficiente para guardar: este modelo necesita unos {{size}} GB. Exporta una selección más pequeña (selecciona primero), recorta el modelo o usa el formato PLY / Splat (escriben directamente en disco).",
   "popup.exportLargeConfirm": "Esta exportación hace asignaciones de memoria grandes de una sola vez: unos {{size}} GB de memoria temporal y alrededor de {{sec}} s. ¿Continuar?",
-  "bend.hint": "Coloca 2 o más puntos de control a lo largo del tallo y pulsa Generar. Haz clic en un anillo para seleccionarlo y arrastrarlo; clic en vacío deselecciona, Alt+clic añade un punto.",
+  "bend.hint": "Coloca 2+ puntos de control y pulsa Generar. Arrastra un ANCLA (marcador cuadrado); los anillos entre anclas decaen hacia la siguiente. Haz clic en un anillo y pulsa Ancla para promocionarlo. Alt+clic añade un punto.",
   "bend.rings": "Anillos",
   "bend.radius": "Radio de efecto",
   "bend.build": "Generar",
@@ -711,5 +711,9 @@
   "bend.too-many-slots": "Esta zona ya tiene transformaciones (o es demasiado grande). Aplícalas o reduce anillos / radio.",
   "bend.path-loaded": "Ruta cargada: revisa la vista previa y aplica",
   "bend.path-load-failed": "No se pudo leer el archivo (se esperan arrays source / target)",
-  "tooltip.bottom-toolbar.bend": "Curvar (anillos de control)"
+  "tooltip.bottom-toolbar.bend": "Curvar (anillos de control)",
+  "bend.anchor": "Ancla",
+  "bend.anchor-selected": "Ancla seleccionada: arrástrala; el efecto decae hacia las anclas vecinas",
+  "bend.constraint-ring": "Anillo de restricción: solo las anclas se arrastran (promociona este anillo con Ancla)",
+  "bend.target-mode": "Modo ruta: edita el archivo, o Limpiar y vuelve a dibujar con anclas"
 }

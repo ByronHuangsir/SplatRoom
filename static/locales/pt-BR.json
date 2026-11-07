@@ -698,7 +698,7 @@
   "panel.floater.tooLarge": "{{n}} gaussianas: uma detecção automática travaria o app por cerca de {{sec}}s, então está pausada (os controles continuam respondendo). Clique em «Somente selecionar» ou «Remover flutuantes» para calcular na hora.",
   "popup.exportOutOfMemory": "Memória insuficiente para salvar: este modelo precisa de cerca de {{size}} GB. Exporte uma seleção menor (selecione primeiro), recorte o modelo ou use o formato PLY / Splat (gravam direto no disco).",
   "popup.exportLargeConfirm": "Esta exportação faz grandes alocações de memória pontuais: cerca de {{size}} GB de memória temporária e aproximadamente {{sec}}s. Continuar?",
-  "bend.hint": "Coloque 2 ou mais pontos de controle ao longo do caule e clique em Gerar. Clique num anel para selecioná-lo e arrastar; clique no vazio desmarca, Alt+clique adiciona um ponto.",
+  "bend.hint": "Coloque 2+ pontos de controle e clique em Gerar. Arraste uma ÂNCORA (marcador quadrado); os anéis entre âncoras decaem até a seguinte. Clique num anel e use Âncora para promovê-lo. Alt+clique adiciona ponto.",
   "bend.rings": "Anéis",
   "bend.radius": "Raio de efeito",
   "bend.build": "Gerar",
@@ -711,5 +711,9 @@
   "bend.too-many-slots": "Esta área já tem transformações (ou é grande demais). Aplique-as ou reduza anéis / raio.",
   "bend.path-loaded": "Caminho carregado: verifique a prévia e aplique",
   "bend.path-load-failed": "Não foi possível ler o arquivo (esperados arrays source / target)",
-  "tooltip.bottom-toolbar.bend": "Curvar (anéis de controle)"
+  "tooltip.bottom-toolbar.bend": "Curvar (anéis de controle)",
+  "bend.anchor": "Âncora",
+  "bend.anchor-selected": "Âncora selecionada: arraste; o efeito decai até as âncoras vizinhas",
+  "bend.constraint-ring": "Anel de restrição: só âncoras podem ser arrastadas (promova este anel em Âncora)",
+  "bend.target-mode": "Modo caminho: edite o arquivo, ou Limpar e redesenhe com âncoras"
 }

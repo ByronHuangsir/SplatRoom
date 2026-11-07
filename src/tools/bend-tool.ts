@@ -103,6 +103,8 @@ interface BendSession {
     ringMats: Float32Array[];
     dirty: boolean;
     committed: boolean;
+    // 半自动通道（读 JSON）的会话：直接给了整条目标折线，此时锚点拖动会覆盖它，禁用
+    targetMode: boolean;
 }
 
 // 与 measure/orient 一致的"占位"变换处理器：把默认的整模型变换压下去
@@ -140,6 +142,8 @@ class BendTool {
         i18n.bindText(applyButton, 'bend.apply');
         const clearButton = new Button({ class: ['select-toolbar-button', 'bend-clear'], enabled: false });
         i18n.bindText(clearButton, 'bend.clear');
+        const anchorButton = new Button({ class: ['select-toolbar-button', 'bend-anchor'], enabled: false });
+        i18n.bindText(anchorButton, 'bend.anchor');
         const loadButton = new Button({ class: ['select-toolbar-button', 'bend-load'] });
         i18n.bindText(loadButton, 'bend.load-path');
 
@@ -162,6 +166,7 @@ class BendTool {
         toolbar.append(buildButton);
         toolbar.append(applyButton);
         toolbar.append(clearButton);
+        toolbar.append(anchorButton);
         toolbar.append(loadButton);
         canvasContainer.append(toolbar);
         parent.appendChild(fileInput);
@@ -188,7 +193,20 @@ class BendTool {
             }
             mat.invert(session.splat.worldTransform);
             mat.transformPoint(gizmoEntity.getLocalPosition(), v);
-            session.path.ringTransformsFromHandle(session.ringMats, selectedRing, v, session.ringMats);
+            // 锚点模型：把"被拖到的位置"换成该锚点的位移，然后由位移沿弧长插出整条
+            // 变形中心线，再反解每环刚体变换（见 bend-core 的锚点模型注释）。
+            // 位移是有界的（最大就是拖动量），所以结构上不可能把高斯甩出去。
+            const anchor = selectedRing;
+            if (session.targetMode) {
+                setStatus('bend.target-mode');
+                return;
+            }
+            if (!session.path.anchorFlags[anchor]) {
+                setStatus('bend.constraint-ring');
+                return;
+            }
+            session.path.anchorDisp[anchor].sub2(v, session.path.rings[anchor]);
+            session.path.ringTransformsFromAnchors(session.ringMats);
             session.dirty = true;
             updateLive();
         });
@@ -212,6 +230,11 @@ class BendTool {
             buildButton.enabled = !!splat && controlPoints.length >= 2;
             applyButton.enabled = !!current && current.dirty && !current.committed;
             clearButton.enabled = !!splat && (controlPoints.length > 0 || !!current);
+            // 「锚点」按钮：把选中的那一环升级/降级成锚点（首尾两环恒为锚点）
+            anchorButton.enabled = !!current && selectedRing > 0 && selectedRing < (current.path.length - 1);
+            if (anchorButton.dom) {
+                anchorButton.class[current && current.path.anchorFlags[selectedRing] ? 'add' : 'remove']('active');
+            }
         };
 
         // 环当前（弯曲后）的局部坐标
@@ -258,9 +281,30 @@ class BendTool {
             return out;
         };
 
+        // 锚点方框第 s 个角（世界坐标）：绕环的局部正交基取 45°/135°/225°/315°
+        const ringBoxPoint = (session: BendSession, i: number, s: number, halfDiag: number, out: Vec3) => {
+            const tan = session.path.tangents[i] ?? new Vec3(0, 1, 0);
+            if (Math.abs(tan.x) < 0.9) {
+                right.set(1, 0, 0);
+            } else {
+                right.set(0, 1, 0);
+            }
+            right.cross(tan, right).normalize();
+            upv.cross(tan, right).normalize();
+            const ang = Math.PI * 0.25 + (s / 4) * Math.PI * 2;
+            out.copy(session.path.rings[i])
+            .addScaled(right, Math.cos(ang) * halfDiag)
+            .addScaled(upv, Math.sin(ang) * halfDiag);
+            const m = session.ringMats[i] ?? identity();
+            transformPoint(m, out, out);
+            session.splat.worldTransform.transformPoint(out, out);
+            return out;
+        };
+
         const refreshGizmo = () => {
             gizmo.detach();
-            if (!active || !current || selectedRing < 0) {
+            // 只有**锚点**才出现 gizmo：锚点之间的环是约束环，只负责分权重，不能单独拖
+            if (!active || !current || selectedRing < 0 || !current.path.anchorFlags[selectedRing]) {
                 return;
             }
             ringWorld(current, selectedRing, v);
@@ -394,6 +438,8 @@ class BendTool {
             cancelSession();
 
             const path = new BendPath(points, ringCount, radius);
+            // 默认锚点：首尾 + 中段两个（影响范围更局部）
+            path.initAnchors();
             const { splatData } = splat;
             const px = splatData.getProp('x') as Float32Array;
             const py = splatData.getProp('y') as Float32Array;
@@ -475,7 +521,8 @@ class BendTool {
                 matrices,
                 ringMats,
                 dirty: false,
-                committed: false
+                committed: false,
+                targetMode: false
             };
 
             selectedRing = -1;
@@ -568,6 +615,7 @@ class BendTool {
                 current.path.ringTransformsFromTargets(targets, current.ringMats);
                 current.dirty = true;
                 targetPath = targets;
+                current.targetMode = true;
                 updateLive();
             }
 
@@ -601,6 +649,17 @@ class BendTool {
             }
             const err = buildSession(controlPoints, rings, radius);
             setStatus(err ?? 'bend.ready');
+        });
+        anchorButton.on('click', () => {
+            const session = current;
+            if (!session || selectedRing <= 0 || selectedRing >= session.path.length - 1) {
+                return;
+            }
+            const isAnchor = session.path.toggleAnchor(selectedRing);
+            setStatus(isAnchor ? 'bend.anchor-selected' : 'bend.constraint-ring');
+            updateButtons();
+            refreshGizmo();
+            scene.forceRender = true;
         });
         applyButton.on('click', commit);
         clearButton.on('click', () => {
@@ -666,8 +725,15 @@ class BendTool {
                     writer.segment(p0, w);
                 }
 
-                // 每 4 环一个点，方便看清走向
-                if (i % 4 === 0) {
+                // 锚点：额外套一个方框（可拖），和约束环的圆圈区分开
+                if (session.path.anchorFlags[i]) {
+                    const boxR = ringCircleRadius(session, i) * 1.35;
+                    for (let s = 0; s < 4; s++) {
+                        ringBoxPoint(session, i, s, boxR, w);
+                        const q0 = w.clone();
+                        ringBoxPoint(session, i, (s + 1) % 4, boxR, w);
+                        writer.segment(q0, w);
+                    }
                     writer.dot(a);
                 }
             }
@@ -776,6 +842,8 @@ class BendTool {
                 const hit = pickRing(clickX, clickY);
                 if (hit >= 0) {
                     selectedRing = hit;
+                    setStatus(current.path.anchorFlags[hit] ? 'bend.anchor-selected' : 'bend.constraint-ring');
+                    updateButtons();
                     refreshGizmo();
                     scene.forceRender = true;
                     e.preventDefault();
@@ -871,16 +939,40 @@ class BendTool {
                 }
                 current.splat.transformTexture.unlock();
             }
+            const ringPos: number[][] = [];
+            if (current) {
+                for (let i = 0; i < current.path.length; i++) {
+                    ringLocal(current, i, v);
+                    ringPos.push([v.x, v.y, v.z]);
+                }
+            }
             return {
                 active,
                 hasSplat: !!splat,
                 controlPoints: controlPoints.length,
                 rings: current ? current.path.length : 0,
+                anchors: current ? current.path.anchorIndices() : [],
+                ringPos,
                 selected: selectedRing,
                 dirty: current ? current.dirty : false,
                 maxDisp,
                 ringsScreen
             };
+        });
+
+        /**
+         * 验收用：直接给某个锚点一个位移（等价于用 gizmo 拖它）。
+         * 只在 `docs/verify/verify-bend.cjs` 里用，走的和 gizmo transform:move 完全同一条路。
+         */
+        events.function('bend.dragAnchor', (index: number, dx: number, dy: number, dz: number) => {
+            if (!current || !current.path.anchorFlags[index]) {
+                return false;
+            }
+            current.path.anchorDisp[index].set(dx, dy, dz);
+            current.path.ringTransformsFromAnchors(current.ringMats);
+            current.dirty = true;
+            updateLive();
+            return true;
         });
 
         events.on('selection.changed', (selection: Splat) => {

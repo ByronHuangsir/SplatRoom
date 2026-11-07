@@ -698,7 +698,7 @@
   "panel.floater.tooLarge": "模型有 {{n}} 个高斯：自动检测大约要卡住 {{sec}} 秒，已暂停（拖动滑块不再卡）。点「仅选中」或「移除浮云」会现场计算。",
   "popup.exportOutOfMemory": "内存不够，保存失败：这个模型大约需要 {{size}} GB，浏览器分配不出来。可以先用框选/裁剪缩小范围再导出（选中后再导出），或改用 PLY / Splat 格式（它们是边算边写盘的，不会一次性占满内存）。",
   "popup.exportLargeConfirm": "这个导出过程中会有一次性的大块内存分配：预计约 {{size}} GB 临时内存、大约 {{sec}} 秒。现在继续吗？",
-  "bend.hint": "沿细柄点几下放控制点（≥2 个），再「生成」。点环=选中并拖动；点空白=取消选中；按住 Alt 点击才追加控制点。",
+  "bend.hint": "沿细柄点几下放控制点（≥2 个）再「生成」。拖**方框标记的锚点**，锚点之间的环向两侧衰减到 0；点某一环再按「锚点」可把它升级为锚点。按住 Alt 点击才追加控制点。",
   "bend.rings": "环数",
   "bend.radius": "影响半径",
   "bend.build": "生成",
@@ -711,5 +711,9 @@
   "bend.too-many-slots": "该区域已有变换（或范围太大）。请先应用那些变换，或减小环数 / 半径。",
   "bend.path-loaded": "路径已读入：检查预览后提交",
   "bend.path-load-failed": "路径文件读不出来（需要 source / target 两组点）",
-  "tooltip.bottom-toolbar.bend": "弯曲（环控制点）"
+  "tooltip.bottom-toolbar.bend": "弯曲（环控制点）",
+  "bend.anchor": "锚点",
+  "bend.anchor-selected": "已选锚点：拖动它，影响向两侧锚点衰减到 0",
+  "bend.constraint-ring": "约束环：只有锚点能拖（想拖这一环，先点「锚点」把它升级）",
+  "bend.target-mode": "当前是路径文件模式：请在文件里改，或点「清空」后用锚点重画"
 }

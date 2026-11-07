@@ -698,7 +698,7 @@
   "panel.floater.tooLarge": "{{n}} Gauß-Punkte: Eine automatische Erkennung würde die App etwa {{sec}}s blockieren und ist deshalb pausiert (Regler bleiben bedienbar). Auf „Nur auswählen\" oder „Floater entfernen\" wird sie sofort berechnet.",
   "popup.exportOutOfMemory": "Nicht genug Speicher zum Speichern: Dieses Modell braucht etwa {{size}} GB. Exportieren Sie eine kleinere Auswahl (erst auswählen), schneiden Sie das Modell zu, oder nutzen Sie PLY / Splat (die schreiben direkt auf die Platte).",
   "popup.exportLargeConfirm": "Dieser Export erzeugt einmalig große Speicherzuweisungen: etwa {{size}} GB temporärer Speicher und rund {{sec}} s. Fortfahren?",
-  "bend.hint": "Kontrollpunkte entlang des Stiels setzen (mindestens 2), dann Erzeugen. Ring anklicken wählt ihn zum Ziehen; Klick ins Leere hebt die Auswahl auf, Alt+Klick fügt einen Kontrollpunkt hinzu.",
+  "bend.hint": "Kontrollpunkte setzen (2+), dann Erzeugen. Ziehen Sie einen ANKER (Quadrat-Marker); die Ringe dazwischen fallen zum nächsten Anker hin ab. Ring wählen, dann \"Anker\" zum Hochstufen. Alt+Klick fügt einen Kontrollpunkt hinzu.",
   "bend.rings": "Ringe",
   "bend.radius": "Wirkungsradius",
   "bend.build": "Erzeugen",
@@ -711,5 +711,9 @@
   "bend.too-many-slots": "Dieser Bereich trägt bereits Transformationen (oder ist zu groß). Erst anwenden oder Ringe / Radius verringern.",
   "bend.path-loaded": "Pfad geladen: Vorschau prüfen, dann Anwenden",
   "bend.path-load-failed": "Pfaddatei nicht lesbar (source / target Punkt-Arrays erwartet)",
-  "tooltip.bottom-toolbar.bend": "Biegen (Ring-Kontrollpunkte)"
+  "tooltip.bottom-toolbar.bend": "Biegen (Ring-Kontrollpunkte)",
+  "bend.anchor": "Anker",
+  "bend.anchor-selected": "Anker gewählt: ziehen; die Wirkung fällt zu den Nachbarankern hin auf 0 ab",
+  "bend.constraint-ring": "Haltering: nur Anker lassen sich ziehen (diesen Ring über \"Anker\" hochstufen)",
+  "bend.target-mode": "Pfadmodus: dort ändern oder Löschen und mit Ankern neu zeichnen"
 }

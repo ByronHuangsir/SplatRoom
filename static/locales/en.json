@@ -698,7 +698,7 @@
   "panel.floater.tooLarge": "{{n}} gaussians: an automatic detection pass would freeze the app for about {{sec}}s, so it is paused (moving sliders stays responsive). Press \"Select only\" or \"Remove floaters\" to compute it on demand.",
   "popup.exportOutOfMemory": "Not enough memory to save: this model needs about {{size}} GB and the browser could not allocate it. Try exporting a smaller selection (select first, then \"Export selected\"), crop the model, or use the PLY / Splat format (those stream straight to disk).",
   "popup.exportLargeConfirm": "This export makes large one-off memory allocations: about {{size}} GB of temporary memory and roughly {{sec}}s. Continue?",
-  "bend.hint": "Click along the stalk to place 2 or more control points, then Generate. Click a ring to select and drag it. Click empty space to deselect; Alt+click still adds a control point.",
+  "bend.hint": "Click along the stalk to place 2+ control points, then Generate. Drag an ANCHOR (square marker); the rings between anchors fade out to the next anchor. Click a ring then \"Anchor\" to promote it. Alt+click adds a control point.",
   "bend.rings": "Rings",
   "bend.radius": "Affect radius",
   "bend.build": "Generate",
@@ -711,5 +711,9 @@
   "bend.too-many-slots": "This region already carries transforms (or is too large). Apply those first, or lower Rings / Radius.",
   "bend.path-loaded": "Path loaded: check the preview, then Apply",
   "bend.path-load-failed": "Could not read that path file (expected source / target point arrays)",
-  "tooltip.bottom-toolbar.bend": "Bend (ring control points)"
+  "tooltip.bottom-toolbar.bend": "Bend (ring control points)",
+  "bend.anchor": "Anchor",
+  "bend.anchor-selected": "Anchor selected: drag it; neighbours fade out to the next anchor",
+  "bend.constraint-ring": "Constraint ring: only anchors can be dragged (press \"Anchor\" to promote this ring)",
+  "bend.target-mode": "Loaded from a path file: make your edits there, or press Clear and redraw with anchors"
 }

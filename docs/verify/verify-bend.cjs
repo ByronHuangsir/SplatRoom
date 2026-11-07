@@ -144,6 +144,60 @@ const main = async () => {
             check('点环选中了那个环（不再是加控制点）', false, '环中心都不在视口内，无法测试');
         }
 
+        // ---- 3c) 锚点模型：拖锚点 => 该点到位、其它锚点不动、中间环由近及远衰减 ----
+        const stA = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        const anchors = stA.anchors ?? [];
+        check('生成了多个锚点', anchors.length >= 2, `anchors=${anchors.join(',')}`);
+
+        if (anchors.length >= 2) {
+            const k = anchors[1];
+            const before = stA.ringPos;
+            // 拖动量按"路径总长"取 2%（这一步在 scale 计算之前，所以自己算一个尺度）
+            const lastRing = before[before.length - 1];
+            const firstRing = before[0];
+            const ringSpan = Math.hypot(lastRing[0] - firstRing[0], lastRing[1] - firstRing[1], lastRing[2] - firstRing[2]);
+            const step = ringSpan * 0.05;
+            const dvec = [step, 0, 0];
+            const dragged = await page.evaluate(
+                ([idx, dx, dy, dz]) => window.scene.events.invoke('bend.dragAnchor', idx, dx, dy, dz),
+                [k, dvec[0], dvec[1], dvec[2]]);
+            await sleep(400);
+            const stB = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+            check('拖锚点被接受', dragged === true);
+
+            const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+            const moved = dist(stB.ringPos[k], before[k]);
+            check('被拖的锚点正好位移了拖动量',
+                Math.abs(moved - step) < step * 0.05,
+                `位移 ${(moved * 1000).toFixed(3)} mm，期望 ${(step * 1000).toFixed(3)} mm`);
+
+            let otherMoved = 0;
+            for (const a of anchors) {
+                if (a !== k && a < stA.ringPos.length) {
+                    otherMoved = Math.max(otherMoved, dist(stB.ringPos[a], before[a]));
+                }
+            }
+            check('其余锚点纹丝不动', otherMoved < 1e-6, `最大变动 ${(otherMoved * 1000).toExponential(2)} mm`);
+
+            // 相邻锚点之间：位移单调（越近越大）
+            const next = anchors.find(a => a > k);
+            if (next !== undefined) {
+                let mono = true;
+                for (let i = k + 1; i <= next; i++) {
+                    if (!(dist(stB.ringPos[i], before[i]) <= dist(stB.ringPos[i - 1], before[i - 1]) + 1e-9)) {
+                        mono = false;
+                    }
+                }
+                check('锚点之间位移单调衰减到 0（越远越小）', mono,
+                    `锚点 ${k} → 下一个锚点 ${next}`);
+                check('下一个锚点处位移为 0', dist(stB.ringPos[next], before[next]) < 1e-6,
+                    `${(dist(stB.ringPos[next], before[next]) * 1000).toExponential(2)} mm`);
+            }
+            check('拖锚点后没有高斯被甩出去',
+                stB.maxDisp < step * 3,
+                `maxDisp=${(stB.maxDisp * 1000).toFixed(3)} mm，拖动量 ${(step * 1000).toFixed(3)} mm`);
+        }
+
         // 点空白：只取消选中，会话必须还在
         await page.mouse.click(box.x + 24, box.y + 24);
         await sleep(300);

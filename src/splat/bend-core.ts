@@ -490,83 +490,146 @@ class BendPath {
         return affect;
     }
 
-    /**
-     * 从"拖第 k 环到新位置"推出每环的刚性变换。
-     *
-     * 规则：第 k 环绕第 k-1 环的**当前**位置旋转，转角 = 把向量 (P_k - P_{k-1}) 转到
-     * (target - P_{k-1}) 的最短弧。k 之前的环不动（锚点侧），k 之后的环跟着刚性带走。
-     * 这样做出来的形变是"弯铁丝"，而不是"整根平移"。
-     *
-     * `baseMats` 是"这一次拖动之前"每环的累积矩阵（新会话就是单位阵）。每次拖动都在它上面
-     * 再叠一步，所以先拖第 2 环、再拖第 5 环，第 5 环绕的是**已经被转过**的第 4 环位置，
-     * 不会跳回去。
-     *
-     * @param baseMats - 每环当前矩阵（长度 = 环数）
-     * @param handleRing - 被拖动的环号（1..n-1）
-     * @param target - 拖到的数据空间位置
-     */
-    ringTransformsFromHandle(baseMats: Float32Array[], handleRing: number, target: Vec3, out: Float32Array[]) {
+    // ------------------------------------------------------------------
+    // 锚点模型（2026-11-07 重做，取代"绕上一环转"）
+    //
+    // 用户给的心智模型：
+    //   · 锚点是可以拖的"固定点"；
+    //   · 锚点之间那一串环是**约束环**，只负责给高斯分权重，不能单独拖；
+    //   · 拖动某个锚点时，附近的环由近及远跟着动，越近幅度越大，
+    //     **到相邻锚点处归零**（相邻锚点不动）。
+    //
+    // 数学上就是：锚点的位移 d_j 沿弧长做"帐篷"插值（相邻锚点之间 0→1→0），
+    // 得到一条**连续的变形中心线**；再由中心线反解每环的刚体变换（位置+切向对齐）。
+    // 因为插值的对象是**位移**（有界，最大就是拖动量），中心线不可能跑远；
+    // 每环变换之间只差一点点，再用刚体分数次幂混合 ⇒ 结构上不可能把高斯甩出去。
+    // ------------------------------------------------------------------
+
+    // 哪些环是锚点（可拖）；默认第一个和最后一个
+    anchorFlags: boolean[] = [];
+    // 每个锚点的位移（非锚点忽略）
+    anchorDisp: Vec3[] = [];
+
+    /** 建好环之后调用：默认首尾两端是可以拖的锚点，中间全是约束环。 */
+    initAnchors() {
         const n = this.rings.length;
-
-        const cur: Float32Array[] = [];
-        for (let i = 0; i < n; i++) {
-            cur.push((baseMats[i] ?? identity()).slice());
-        }
-
-        // 绕上一环旋转
-        const pivotIndex = Math.max(0, handleRing - 1);
-        const pivot = new Vec3();
-        transformPoint(cur[pivotIndex], this.rings[pivotIndex], pivot);
-
-        const from = new Vec3();
-        transformPoint(cur[handleRing], this.rings[handleRing], from);
-        const v0 = new Vec3().sub2(from, pivot);
-        const v1 = new Vec3().sub2(target, pivot);
-
-        const rot = new Quat();
-        if (v0.lengthSq() < 1e-18 || v1.lengthSq() < 1e-18) {
-            rot.set(0, 0, 0, 1);
-        } else {
-            // 最短弧旋转（含 180° 退化处理）
-            const a = v0.clone().normalize();
-            const b = v1.clone().normalize();
-            const d = clamp(a.dot(b), -1, 1);
-            if (d > 1 - 1e-9) {
-                rot.set(0, 0, 0, 1);
-            } else if (d < -1 + 1e-9) {
-                // 反向：取任一根正交轴转 180°
-                const axis = new Vec3();
-                if (Math.abs(a.x) < 0.9) {
-                    axis.set(1, 0, 0).cross(a, axis);
-                } else {
-                    axis.set(0, 1, 0).cross(a, axis);
+        this.anchorFlags = new Array(n).fill(false);
+        this.anchorDisp = new Array(n).fill(null).map(() => new Vec3());
+        if (n > 0) {
+            this.anchorFlags[0] = true;
+            this.anchorFlags[n - 1] = true;
+            // 环数够多时在中段再放两个锚点，让影响范围更局部（24 环 -> 0/8/16/23）
+            if (n >= 8) {
+                const a = Math.round((n - 1) / 3);
+                const b = Math.round(((n - 1) * 2) / 3);
+                if (a > 0 && a < n - 1) {
+                    this.anchorFlags[a] = true;
                 }
-                axis.normalize();
-                rot.setFromAxisAngle(axis, Math.PI);
-            } else {
-                const c = new Vec3().cross(a, b);
-                rot.set(c.x, c.y, c.z, 1 + d);
-                rot.normalize();
+                if (b > 0 && b < n - 1 && b !== a) {
+                    this.anchorFlags[b] = true;
+                }
             }
         }
+    }
 
-        const step = rotAbout(pivot, rot, new Float32Array(12));
-        for (let i = 0; i < n; i++) {
-            // k 之前的环不动
-            if (i < handleRing) {
-                out[i] = cur[i].slice();
-            } else {
-                out[i] = mulAffine(step, cur[i], new Float32Array(12));
+    /** 切换某环的锚点状态；返回切换后的状态。首尾两个永远是锚点。 */
+    toggleAnchor(i: number) {
+        const n = this.rings.length;
+        if (i <= 0 || i >= n - 1) {
+            return true;
+        }
+        this.anchorFlags[i] = !this.anchorFlags[i];
+        if (!this.anchorFlags[i]) {
+            this.anchorDisp[i].set(0, 0, 0);
+        }
+        return this.anchorFlags[i];
+    }
+
+    anchorIndices() {
+        const out: number[] = [];
+        for (let i = 0; i < this.rings.length; i++) {
+            if (this.anchorFlags[i]) {
+                out.push(i);
             }
+        }
+        if (out.length === 0 || out[0] !== 0) {
+            out.unshift(0);
+        }
+        if (out[out.length - 1] !== this.rings.length - 1) {
+            out.push(this.rings.length - 1);
+        }
+        return out;
+    }
+
+    // 各环的弧长参数（0..1）
+    arcParams() {
+        const s = new Float64Array(this.rings.length);
+        let total = 0;
+        for (let i = 1; i < this.rings.length; i++) {
+            total += this.rings[i].distance(this.rings[i - 1]);
+            s[i] = total;
+        }
+        if (total > 0) {
+            for (let i = 0; i < s.length; i++) {
+                s[i] /= total;
+            }
+        }
+        return s;
+    }
+
+    /**
+     * 当前（拖动锚点之后）的环中心：锚点位移沿弧长做帐篷插值。
+     * 相邻锚点之间用 smoothstep 过渡，保证在锚点处一阶导连续（否则折线在锚点打结）。
+     */
+    deformedRings(out: Vec3[]) {
+        const n = this.rings.length;
+        const s = this.arcParams();
+        const anchors = this.anchorIndices();
+
+        // 找每个环落在哪两个锚点之间
+        let seg = 0;
+        for (let i = 0; i < n; i++) {
+            while (seg < anchors.length - 2 && s[i] > s[anchors[seg + 1]]) {
+                seg++;
+            }
+            const a0 = anchors[seg];
+            const a1 = anchors[seg + 1] ?? a0;
+            const s0 = s[a0];
+            const s1 = s[a1];
+            const u = s1 > s0 ? clamp((s[i] - s0) / (s1 - s0), 0, 1) : 0;
+            const w = smoothstep(u);
+            const d0 = this.anchorDisp[a0] ?? Vec3.ZERO;
+            const d1 = this.anchorDisp[a1] ?? Vec3.ZERO;
+            out[i].copy(this.rings[i])
+            .addScaled(d0, 1 - w)
+            .addScaled(d1, w);
+        }
+        return out;
+    }
+
+    /** 由"变形后的中心线"反解每环刚体变换（位置 + 切向对齐）。 */
+    ringTransformsFromAnchors(out: Float32Array[]) {
+        const n = this.rings.length;
+        const def = this.rings.map(() => new Vec3());
+        this.deformedRings(def);
+
+        // 变形后的切线（中心差分）
+        for (let i = 0; i < n; i++) {
+            const a = def[Math.max(0, i - 1)];
+            const b = def[Math.min(n - 1, i + 1)];
+            const d = new Vec3().sub2(b, a);
+            if (d.lengthSq() < 1e-18) {
+                d.copy(this.tangents[i] ?? new Vec3(0, 1, 0));
+            }
+            d.normalize();
+            this.alignRing(i, def[i], d, out);
         }
         return out;
     }
 
     /**
-     * 半自动通道：给定目标折线（和数据空间里同一串环一一对应），
+     * 半自动通道：给定目标折线（与数据空间同一串环一一对应），
      * 直接算出每环的刚性变换，让"源折线"贴到"目标折线"上。
-     *
-     * 除了端点对齐，还会把每环的**切向**对齐（沿副法向的扭转不做，避免细柄打卷）。
      */
     ringTransformsFromTargets(targets: Vec3[], out: Float32Array[]) {
         const n = Math.min(this.rings.length, targets.length);
@@ -590,43 +653,44 @@ class BendPath {
             tgtTan.push(d);
         }
 
-        // 逐环：把源环的 (位置, 切线) 对齐到目标的 (位置, 切线)
-        // 旋转 = 最短弧(源切向 -> 目标切向)，再平移使源环中心落到目标环中心
         for (let i = 0; i < n; i++) {
-            const srcTan = this.tangents[i] ?? new Vec3(0, 1, 0);
-            const dstTan = tgtTan[i];
-            const q = new Quat();
-            const d = clamp(srcTan.dot(dstTan), -1, 1);
-            if (d > 1 - 1e-9) {
-                q.set(0, 0, 0, 1);
-            } else if (d < -1 + 1e-9) {
-                const axis = new Vec3();
-                if (Math.abs(srcTan.x) < 0.9) {
-                    axis.set(1, 0, 0).cross(srcTan, axis);
-                } else {
-                    axis.set(0, 1, 0).cross(srcTan, axis);
-                }
-                axis.normalize();
-                q.setFromAxisAngle(axis, Math.PI);
-            } else {
-                const c = new Vec3().cross(srcTan, dstTan);
-                q.set(c.x, c.y, c.z, 1 + d);
-                q.normalize();
-            }
-
-            const src = this.rings[i];
-            const rot = new Quat().copy(q);
-            // t = dst - R · src
-            const rs = new Vec3();
-            rot.transformVector(src, rs);
-            const t = new Vec3().sub2(targets[i], rs);
-            toAffine(rot, t, out[i]);
+            this.alignRing(i, targets[i], tgtTan[i], out);
         }
-
         for (let i = n; i < this.rings.length; i++) {
             out[i] = out[i - 1] ? out[i - 1].slice() : id.slice();
         }
         return out;
+    }
+
+    /**
+     * 让第 i 环的 (中心, 切向) 落到 (targetPos, targetTan)：
+     * 旋转 = 源切向到目标切向的最短弧，平移 = 目标心 - R·源心。
+     * （只对齐切向，不做绕轴扭转 —— 细柄上扭转看不出、却容易打卷。）
+     */
+    private alignRing(i: number, targetPos: Vec3, targetTan: Vec3, out: Float32Array[]) {
+        const srcTan = this.tangents[i] ?? new Vec3(0, 1, 0);
+        const q = new Quat();
+        const d = clamp(srcTan.dot(targetTan), -1, 1);
+        if (d > 1 - 1e-9) {
+            q.set(0, 0, 0, 1);
+        } else if (d < -1 + 1e-9) {
+            const axis = new Vec3();
+            if (Math.abs(srcTan.x) < 0.9) {
+                axis.set(1, 0, 0).cross(srcTan, axis);
+            } else {
+                axis.set(0, 1, 0).cross(srcTan, axis);
+            }
+            axis.normalize();
+            q.setFromAxisAngle(axis, Math.PI);
+        } else {
+            const c = new Vec3().cross(srcTan, targetTan);
+            q.set(c.x, c.y, c.z, 1 + d);
+            q.normalize();
+        }
+        const rs = new Vec3();
+        q.transformVector(this.rings[i], rs);
+        const t = new Vec3().sub2(targetPos, rs);
+        toAffine(q, t, out[i]);
     }
 
     /**
