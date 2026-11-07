@@ -123,6 +123,35 @@ const main = async () => {
             afterBuild.paletteVersion > before.paletteVersion,
             `version ${before.paletteVersion} -> ${afterBuild.paletteVersion}`);
 
+        // ---- 3b) 回归：生成环之后，点环必须**选中环**，不能又落一个控制点 ----
+        const st0 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        check('生成后没有任何环被选中', st0.selected === -1 && st0.rings > 1,
+            `rings=${st0.rings} selected=${st0.selected} cps=${st0.controlPoints}`);
+
+        const pick = st0.ringsScreen.findIndex(([x, y]) =>
+            x > 40 && y > 40 && x < box.w - 40 && y < box.h - 40);
+        if (pick >= 0) {
+            const [rx, ry] = st0.ringsScreen[pick];
+            await page.mouse.click(box.x + rx, box.y + ry);
+            await sleep(300);
+            const st1 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+            check('点环选中了那个环（不再是加控制点）', st1.selected === pick,
+                `期望 selected=${pick}，实际 ${st1.selected}`);
+            check('点环没有多出控制点、环数不变',
+                st1.controlPoints === st0.controlPoints && st1.rings === st0.rings,
+                `cps ${st0.controlPoints} -> ${st1.controlPoints}，rings ${st0.rings} -> ${st1.rings}`);
+        } else {
+            check('点环选中了那个环（不再是加控制点）', false, '环中心都不在视口内，无法测试');
+        }
+
+        // 点空白：只取消选中，会话必须还在
+        await page.mouse.click(box.x + 24, box.y + 24);
+        await sleep(300);
+        const st2 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        check('点空白只取消选中，会话仍存活',
+            st2.selected === -1 && st2.rings === st0.rings && st2.controlPoints === st0.controlPoints,
+            `selected=${st2.selected} rings=${st2.rings} cps=${st2.controlPoints}`);
+
         // ---- 4) 半自动通道：source/target JSON ----
         // 路径**从真实点里算**，不要用 localBound：这份数据里远处飞点能把 bound 撑到
         // 几十倍物体尺寸，按 bound 画的管子会落在空处（实测就在这上面翻过车）。
@@ -233,6 +262,17 @@ const main = async () => {
                 afterUndo.paletteVersion !== afterApply.paletteVersion,
                 `version ${afterApply.paletteVersion} -> ${afterUndo.paletteVersion}`);
         }
+
+        // ---- 5b) 无会话时点击才允许放控制点（Alt+点击同样）----
+        const stEnd = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        await page.keyboard.down('Alt');
+        await page.mouse.click(cx, cy);
+        await page.keyboard.up('Alt');
+        await sleep(300);
+        const stAlt = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        check('无会话时（Alt+）点击会放控制点',
+            stAlt.controlPoints === stEnd.controlPoints + 1,
+            `cps ${stEnd.controlPoints} -> ${stAlt.controlPoints}`);
 
         // ---- 6) 无错误 ----
         const ignored = logs.filter(l => !/Failed to load resource|favicon/i.test(l));

@@ -68,6 +68,15 @@ const upv = new Vec3();
 
 const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : (x > hi ? hi : x));
 
+// 2D 点到线段距离（屏幕空间点选用）
+const segDist2d = (px: number, py: number, ax: number, ay: number, bx: number, by: number) => {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const l2 = abx * abx + aby * aby;
+    const t = l2 > 1e-12 ? clamp(((px - ax) * abx + (py - ay) * aby) / l2, 0, 1) : 0;
+    return Math.hypot(ax + abx * t - px, ay + aby * t - py);
+};
+
 // Mat4（列主序 16）→ 调色板布局（行主序 3x4，12 float）
 const mat4ToRows = (m: Mat4) => {
     const d = m.data;
@@ -213,6 +222,38 @@ class BendTool {
 
         const ringWorld = (session: BendSession, i: number, out: Vec3) => {
             ringLocal(session, i, out);
+            session.splat.worldTransform.transformPoint(out, out);
+            return out;
+        };
+
+        // 环圆圈的半径：取影响半径，但不小于环距的 35%，否则细柄上看不见。
+        // **画和点选必须用同一个值**，否则用户点到的圈和他看到的圈不是同一个（踩过）。
+        const ringCircleRadius = (session: BendSession, i: number) => {
+            const rings = session.path.length;
+            const spacing = rings > 1 ? session.path.totalLength() / (rings - 1) : 0;
+            const base = Math.max(session.path.radius, spacing * 0.35);
+            return i === 0 ? base * 0.7 : base;
+        };
+
+        // 环圆圈上第 s 个采样点的**世界坐标**（先本地构圆，再依次过环变换和实体变换）。
+        // 覆盖层画的就是这条线，点选量的也是这条线。
+        const ringCirclePoint = (session: BendSession, i: number, s: number, out: Vec3) => {
+            const rr = ringCircleRadius(session, i);
+            const tan = session.path.tangents[i] ?? new Vec3(0, 1, 0);
+            if (Math.abs(tan.x) < 0.9) {
+                right.set(1, 0, 0);
+            } else {
+                right.set(0, 1, 0);
+            }
+            right.cross(tan, right).normalize();
+            upv.cross(tan, right).normalize();
+
+            const ang = (s / RING_SEGMENTS) * Math.PI * 2;
+            out.copy(session.path.rings[i])
+            .addScaled(right, Math.cos(ang) * rr)
+            .addScaled(upv, Math.sin(ang) * rr);
+            const m = session.ringMats[i] ?? identity();
+            transformPoint(m, out, out);
             session.splat.worldTransform.transformPoint(out, out);
             return out;
         };
@@ -609,9 +650,6 @@ class BendTool {
             }
 
             const rings = session.path.length;
-            const spacing = rings > 1 ? session.path.totalLength() / (rings - 1) : 0;
-            // 圆的半径：取影响半径，但不小于环距的 35%，否则细柄上看不见
-            const circleRadius = Math.max(session.path.radius, spacing * 0.35);
 
             for (let i = 0; i < rings; i++) {
                 ringWorld(session, i, a);
@@ -620,24 +658,12 @@ class BendTool {
                     ringWorld(session, i - 1, b);
                     writer.segment(b, a);
                 }
-                // 圆环：用切线构造正交基
-                const tan = session.path.tangents[i] ?? new Vec3(0, 1, 0);
-                if (Math.abs(tan.x) < 0.9) {
-                    right.set(1, 0, 0);
-                } else {
-                    right.set(0, 1, 0);
-                }
-                right.cross(tan, right).normalize();
-                upv.cross(tan, right).normalize();
-
-                const rr = i === 0 ? circleRadius * 0.7 : circleRadius;
+                // 圆环：与点选共用 ringCirclePoint，保证"看到的圈"就是"点得到的圈"
                 for (let s = 0; s < RING_SEGMENTS; s++) {
-                    const t0 = (s / RING_SEGMENTS) * Math.PI * 2;
-                    const t1 = ((s + 1) / RING_SEGMENTS) * Math.PI * 2;
-                    w.copy(right).mulScalar(Math.cos(t0) * rr).add(upv.clone().mulScalar(Math.sin(t0) * rr)).add(a);
-                    const p1 = w.clone();
-                    w.copy(right).mulScalar(Math.cos(t1) * rr).add(upv.clone().mulScalar(Math.sin(t1) * rr)).add(a);
-                    writer.segment(p1, w);
+                    ringCirclePoint(session, i, s, w);
+                    const p0 = w.clone();
+                    ringCirclePoint(session, i, (s + 1) % RING_SEGMENTS, w);
+                    writer.segment(p0, w);
                 }
 
                 // 每 4 环一个点，方便看清走向
@@ -667,38 +693,103 @@ class BendTool {
             }
         };
 
+        // 屏幕点选：命中的是**画出来的那个圆圈**（圆周折线 + 圆心），不是只有圆心。
+        // 只量圆心是第一次实现的做法：用户点在圈线上（圈半径动辄几十像素）永远命中不到，
+        // 于是"点了环却又落了一个控制点"。
+        const pickRing = (px: number, py: number): number => {
+            const session = current;
+            if (!session) {
+                return -1;
+            }
+            const cam = scene.camera;
+            const cameraPos = cam.mainCamera.getPosition();
+            const cameraFwd = cam.mainCamera.forward;
+            const cw = canvasContainer.dom.clientWidth;
+            const ch = canvasContainer.dom.clientHeight;
+            const sp = new Vec3();
+            const tmp = new Vec3();
+
+            const project = (p: Vec3) => {
+                if (tmp.sub2(p, cameraPos).dot(cameraFwd) <= 0) {
+                    return false;
+                }
+                cam.worldToScreen(p, sp);
+                sp.x *= cw;
+                sp.y *= ch;
+                return Number.isFinite(sp.x) && Number.isFinite(sp.y);
+            };
+
+            const sx = new Array<number>(RING_SEGMENTS);
+            const sy = new Array<number>(RING_SEGMENTS);
+            let best = -1;
+            let bestD = RING_PICK_PX;
+
+            for (let i = 0; i < session.path.length; i++) {
+                ringWorld(session, i, v);
+                if (!project(v)) {
+                    continue;
+                }
+                const cx = sp.x;
+                const cy = sp.y;
+                // 点圆心也算命中
+                let d = Math.hypot(cx - px, cy - py);
+
+                let ok = 0;
+                for (let s = 0; s < RING_SEGMENTS; s++) {
+                    ringCirclePoint(session, i, s, w);
+                    if (project(w)) {
+                        sx[s] = sp.x;
+                        sy[s] = sp.y;
+                        ok++;
+                    } else {
+                        sx[s] = NaN;
+                        sy[s] = NaN;
+                    }
+                }
+                if (ok >= 3) {
+                    for (let s = 0; s < RING_SEGMENTS; s++) {
+                        const j = (s + 1) % RING_SEGMENTS;
+                        if (!Number.isFinite(sx[s]) || !Number.isFinite(sx[j])) {
+                            continue;
+                        }
+                        d = Math.min(d, segDist2d(px, py, sx[s], sy[s], sx[j], sy[j]));
+                    }
+                }
+
+                if (d < bestD) {
+                    bestD = d;
+                    best = i;
+                }
+            }
+            return best;
+        };
+
         const pointerup = (e: PointerEvent) => {
             if (!splat || !clicked || !isPrimary(e)) {
                 return;
             }
             clicked = false;
 
-            // 1) 先看点中了哪个环
             const session = current;
             if (session) {
-                const cameraPos = scene.camera.mainCamera.getPosition();
-                const cameraFwd = scene.camera.mainCamera.forward;
-                let best = -1;
-                let bestDist = RING_PICK_PX;
-                const screen = new Vec3();
-                for (let i = 0; i < session.path.length; i++) {
-                    ringWorld(session, i, v);
-                    // 相机背后的投影会镜像，必须剔除
-                    if (v.sub(cameraPos).dot(cameraFwd) <= 0) {
-                        continue;
-                    }
-                    scene.camera.worldToScreen(v, screen);
-                    const sx = screen.x * canvasContainer.dom.clientWidth;
-                    const sy = screen.y * canvasContainer.dom.clientHeight;
-                    const d = Math.hypot(sx - clickX, sy - clickY);
-                    if (d < bestDist) {
-                        bestDist = d;
-                        best = i;
-                    }
-                }
-                if (best >= 0) {
-                    selectedRing = best;
+                // 点中环 => 选中它（gizmo 出现）
+                const hit = pickRing(clickX, clickY);
+                if (hit >= 0) {
+                    selectedRing = hit;
                     refreshGizmo();
+                    scene.forceRender = true;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
+
+                // 没点中环：默认只是取消选中，**绝不能**顺手落一个控制点把会话取消掉
+                // （要加控制点请按住 Alt / Shift，或先「清空」）
+                if (!e.altKey && !e.shiftKey) {
+                    if (selectedRing >= 0) {
+                        selectedRing = -1;
+                        refreshGizmo();
+                    }
                     scene.forceRender = true;
                     e.preventDefault();
                     e.stopPropagation();
@@ -706,7 +797,7 @@ class BendTool {
                 }
             }
 
-            // 2) 否则当作放置控制点（有会话时先取消它）
+            // 放控制点（无会话时；或按住 Alt/Shift 追加）
             if (controlPoints.length >= MAX_CONTROL_POINTS) {
                 return;
             }
@@ -715,10 +806,6 @@ class BendTool {
                     cancelSession();
                 }
                 controlPoints.push(v.clone());
-                // 半径自动估一次
-                if (!(radiusInput.value > 0) && controlPoints.length === 2) {
-                    radiusInput.value = Math.max(1e-5, controlPoints[0].distance(controlPoints[1]) * 0.05);
-                }
                 updateButtons();
                 scene.forceRender = true;
                 e.preventDefault();
@@ -738,6 +825,36 @@ class BendTool {
         updateGizmoSize();
         events.on('camera.resize', updateGizmoSize);
         events.on('camera.ortho', updateGizmoSize);
+
+        /**
+         * 只读自检钩子（`docs/verify/verify-bend.cjs` 用）。
+         *
+         * 为什么要有：这个工具的状态（有几个控制点、当前选中第几环、会不会被一次
+         * 误点取消）从 DOM 里看不出来，而"点环变成了加控制点"正是这类回归。
+         * 暴露一个只读快照，比在验收里猜 DOM 便宜得多。
+         */
+        events.function('bend.state', () => {
+            const ringsScreen: number[][] = [];
+            if (current) {
+                const cw = canvasContainer.dom.clientWidth;
+                const ch = canvasContainer.dom.clientHeight;
+                const sp = new Vec3();
+                for (let i = 0; i < current.path.length; i++) {
+                    ringWorld(current, i, v);
+                    scene.camera.worldToScreen(v, sp);
+                    ringsScreen.push([sp.x * cw, sp.y * ch]);
+                }
+            }
+            return {
+                active,
+                hasSplat: !!splat,
+                controlPoints: controlPoints.length,
+                rings: current ? current.path.length : 0,
+                selected: selectedRing,
+                dirty: current ? current.dirty : false,
+                ringsScreen
+            };
+        });
 
         events.on('selection.changed', (selection: Splat) => {
             if (active && selection !== splat) {
