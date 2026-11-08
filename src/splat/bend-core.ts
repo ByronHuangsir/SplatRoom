@@ -290,14 +290,19 @@ class BendPath {
     // 采样后的环中心 / 切线
     rings: Vec3[] = [];
     tangents: Vec3[] = [];
-    // 每环的"旋转中心"：第 i 环绕第 i-1 环的当前位置旋转（见 setHandleDelta）
+    // 影响半径（环"大小"）：决定多粗的一条管被卷进形变
     radius = 0;
-    ringCount = 32;
+    // 环数。传 0 = **自适应**（按 路径长度 / (半径 × RING_SPACING_FACTOR) 定），
+    // 生成后能实时改半径又不至于环太稀留折痕
+    ringCount = 0;
+    // 本次的环数是不是自适应算出来的
+    adaptive = false;
 
     constructor(points: Vec3[], ringCount: number, radius: number) {
         this.points = points.map(p => p.clone());
-        this.ringCount = Math.max(2, Math.min(128, Math.round(ringCount)));
         this.radius = Math.max(1e-9, radius);
+        this.adaptive = !(ringCount > 0);
+        this.ringCount = this.adaptive ? 0 : Math.max(2, Math.min(BendPath.MAX_RINGS, Math.round(ringCount)));
         this.build();
     }
 
@@ -340,7 +345,15 @@ class BendPath {
             return;
         }
 
-        // 3) 等弧长重采样
+        // 3) 自适应环数：环距 = 影响半径 × RING_SPACING_FACTOR
+        //    （半径小 → 管更细 → 需要更密的环才不在柄上留折痕；半径大 → 环可以稀一些）
+        if (this.adaptive) {
+            const spacing = Math.max(MIN_RING_SPACING_EPS, this.radius * BendPath.RING_SPACING_FACTOR);
+            this.ringCount = Math.max(BendPath.MIN_RINGS,
+                Math.min(BendPath.MAX_RINGS, Math.round(total / spacing)));
+        }
+
+        // 4) 等弧长重采样
         const rings: Vec3[] = [];
         let cursor = 0;
         const tmp = new Vec3();
@@ -491,74 +504,96 @@ class BendPath {
     }
 
     // ------------------------------------------------------------------
-    // 锚点模型（2026-11-07 重做，取代"绕上一环转"）
+    // 锚点模型（2026-11-08 定稿版）
     //
-    // 用户给的心智模型：
-    //   · 锚点是可以拖的"固定点"；
-    //   · 锚点之间那一串环是**约束环**，只负责给高斯分权重，不能单独拖；
-    //   · 拖动某个锚点时，附近的环由近及远跟着动，越近幅度越大，
-    //     **到相邻锚点处归零**（相邻锚点不动）。
+    // 心智模型（用户定的规则）：
+    //   · **环是约束**：沿柄等弧长铺开，只负责"环内的高斯怎么动"（分权重 + 约束方向），
+    //     本身不能拖，也不会自动变成锚点；
+    //   · **锚点只能手动加**：锚点 = 可以拖的点，加在某个弧长位置上；
+    //   · 两个锚点之间：拖一个，另一个固定，中间的高斯按离两端的远近分配位移；
+    //   · 多个锚点：拖中间那个，位移以它为中心**向两侧传递**，到各自的相邻锚点归零；
+    //   · 路径两端是天然边界（位移为 0），所以只加一个锚点时也能"中间动、两端固定"。
     //
-    // 数学上就是：锚点的位移 d_j 沿弧长做"帐篷"插值（相邻锚点之间 0→1→0），
-    // 得到一条**连续的变形中心线**；再由中心线反解每环的刚体变换（位置+切向对齐）。
-    // 因为插值的对象是**位移**（有界，最大就是拖动量），中心线不可能跑远；
-    // 每环变换之间只差一点点，再用刚体分数次幂混合 ⇒ 结构上不可能把高斯甩出去。
+    // 数学：锚点位移沿弧长做"帐篷"插值（knot 序列 = 路径两端 + 所有手动锚点，
+    // 两端位移恒为 0），用 smoothstep 保证在锚点处一阶导连续（否则折线在锚点打结）。
+    // 因为插值的对象是**位移**（有界，最大就是拖动量），变形中心线不可能跑远；
+    // 再由中心线反解每环刚体变换，相邻环之间只差一点点，用刚体分数次幂混合 ⇒
+    // 结构上不可能把高斯甩出去。
     // ------------------------------------------------------------------
 
-    // 哪些环是锚点（可拖）；默认第一个和最后一个
-    anchorFlags: boolean[] = [];
-    // 每个锚点的位移（非锚点忽略）
-    anchorDisp: Vec3[] = [];
+    /** 手动添加的锚点，按弧长参数 s∈[0,1] 排序。位移在同一坐标系（splat 局部坐标）。 */
+    anchors: { s: number, disp: Vec3 }[] = [];
 
-    /** 建好环之后调用：默认首尾两端是可以拖的锚点，中间全是约束环。 */
-    initAnchors() {
-        const n = this.rings.length;
-        this.anchorFlags = new Array(n).fill(false);
-        this.anchorDisp = new Array(n).fill(null).map(() => new Vec3());
-        if (n > 0) {
-            this.anchorFlags[0] = true;
-            this.anchorFlags[n - 1] = true;
-            // 环数够多时在中段再放两个锚点，让影响范围更局部（24 环 -> 0/8/16/23）
-            if (n >= 8) {
-                const a = Math.round((n - 1) / 3);
-                const b = Math.round(((n - 1) * 2) / 3);
-                if (a > 0 && a < n - 1) {
-                    this.anchorFlags[a] = true;
-                }
-                if (b > 0 && b < n - 1 && b !== a) {
-                    this.anchorFlags[b] = true;
-                }
-            }
-        }
+    // 锚点判定/增删用的容差（弧长参数）
+    static readonly ANCHOR_EPS = 1e-4;
+    // 自适应环数范围
+    static readonly MIN_RINGS = 8;
+    static readonly MAX_RINGS = 96;
+    // 自适应环距 = 影响半径 × 这个系数（环太稀会在柄上留折痕，太密只是浪费槽位）
+    static readonly RING_SPACING_FACTOR = 0.75;
+
+    /** 清空所有锚点（生成环之后默认就是没有锚点，需要用户手动加）。 */
+    clearAnchors() {
+        this.anchors = [];
     }
 
-    /** 切换某环的锚点状态；返回切换后的状态。首尾两个永远是锚点。 */
-    toggleAnchor(i: number) {
-        const n = this.rings.length;
-        if (i <= 0 || i >= n - 1) {
-            return true;
+    /** 在弧长参数 s 处加/删锚点，返回加完之后是否"已是锚点"。 */
+    toggleAnchorAt(s: number) {
+        const eps = BendPath.ANCHOR_EPS;
+        const idx = this.anchors.findIndex(a => Math.abs(a.s - s) <= eps);
+        if (idx >= 0) {
+            this.anchors.splice(idx, 1);
+            return false;
         }
-        this.anchorFlags[i] = !this.anchorFlags[i];
-        if (!this.anchorFlags[i]) {
-            this.anchorDisp[i].set(0, 0, 0);
-        }
-        return this.anchorFlags[i];
+        const clamped = clamp(s, 0, 1);
+        this.anchors.push({ s: clamped, disp: new Vec3() });
+        this.anchors.sort((a, b) => a.s - b.s);
+        return true;
     }
 
-    anchorIndices() {
-        const out: number[] = [];
-        for (let i = 0; i < this.rings.length; i++) {
-            if (this.anchorFlags[i]) {
-                out.push(i);
+    /** 该弧长位置是不是锚点；是则返回那个锚点，否则 null。 */
+    anchorAt(s: number) {
+        const eps = BendPath.ANCHOR_EPS;
+        return this.anchors.find(a => Math.abs(a.s - s) <= eps) ?? null;
+    }
+
+    /**
+     * 把锚点的弧长参数**吸附到最近的环**上。
+     *
+     * 为什么必须吸附：环数会随"环大小"自适应变化（46 环 → 20 环），锚点存的是弧长参数，
+     * 重建之后它很可能落在两环之间 —— 那样 ringAnchor() 就找不到它，gizmo 也不出现，
+     * 用户会以为"改了个大小锚点就没了"。
+     */
+    snapAnchorsToRings() {
+        const arc = this.arcParams();
+        for (const a of this.anchors) {
+            let best = 0;
+            for (let i = 1; i < arc.length; i++) {
+                if (Math.abs(arc[i] - a.s) < Math.abs(arc[best] - a.s)) {
+                    best = i;
+                }
+            }
+            a.s = arc[best];
+        }
+        this.anchors.sort((x, y) => x.s - y.s);
+    }
+
+    /** 每个环对应的锚点（没有就是 null），供工具判断"这一环能不能拖"。 */
+    ringAnchor(i: number, arc?: Float64Array) {
+        const s = arc ?? this.arcParams();
+        // 一个锚点只归属"离它最近的那一环"，避免同一锚点被两环同时认领
+        for (const a of this.anchors) {
+            let best = 0;
+            for (let k = 1; k < s.length; k++) {
+                if (Math.abs(s[k] - a.s) < Math.abs(s[best] - a.s)) {
+                    best = k;
+                }
+            }
+            if (best === i) {
+                return a;
             }
         }
-        if (out.length === 0 || out[0] !== 0) {
-            out.unshift(0);
-        }
-        if (out[out.length - 1] !== this.rings.length - 1) {
-            out.push(this.rings.length - 1);
-        }
-        return out;
+        return null;
     }
 
     // 各环的弧长参数（0..1）
@@ -578,31 +613,44 @@ class BendPath {
     }
 
     /**
-     * 当前（拖动锚点之后）的环中心：锚点位移沿弧长做帐篷插值。
-     * 相邻锚点之间用 smoothstep 过渡，保证在锚点处一阶导连续（否则折线在锚点打结）。
+     * 当前（拖动锚点之后）的环中心。
+     *
+     * knot 序列 = [0(位移0), ...所有锚点, 1(位移0)]，相邻 knot 之间用 smoothstep 混合。
+     * 两端作为固定边界，所以：
+     *   · 只有 1 个锚点 → 中间动、两头固定；
+     *   · 2 个锚点   → 拖一个，另一个不动，中间按远近分配；
+     *   · 多个锚点   → 拖中间那个，位移向两侧传递到相邻锚点为止。
      */
     deformedRings(out: Vec3[]) {
         const n = this.rings.length;
         const s = this.arcParams();
-        const anchors = this.anchorIndices();
 
-        // 找每个环落在哪两个锚点之间
-        let seg = 0;
-        for (let i = 0; i < n; i++) {
-            while (seg < anchors.length - 2 && s[i] > s[anchors[seg + 1]]) {
-                seg++;
+        // knot: 弧长 + 位移（两端位移恒为 0）
+        const ks: number[] = [0];
+        const kd: Vec3[] = [new Vec3()];
+        for (const a of this.anchors) {
+            if (a.s > 1e-6 && a.s < 1 - 1e-6) {
+                ks.push(a.s);
+                kd.push(a.disp);
             }
-            const a0 = anchors[seg];
-            const a1 = anchors[seg + 1] ?? a0;
-            const s0 = s[a0];
-            const s1 = s[a1];
-            const u = s1 > s0 ? clamp((s[i] - s0) / (s1 - s0), 0, 1) : 0;
+        }
+        ks.push(1);
+        kd.push(new Vec3());
+
+        for (let i = 0; i < n; i++) {
+            const si = s[i];
+            // 找 si 落在哪两个 knot 之间
+            let k = 0;
+            while (k < ks.length - 2 && si > ks[k + 1]) {
+                k++;
+            }
+            const s0 = ks[k];
+            const s1 = ks[k + 1];
+            const u = s1 > s0 ? clamp((si - s0) / (s1 - s0), 0, 1) : 0;
             const w = smoothstep(u);
-            const d0 = this.anchorDisp[a0] ?? Vec3.ZERO;
-            const d1 = this.anchorDisp[a1] ?? Vec3.ZERO;
             out[i].copy(this.rings[i])
-            .addScaled(d0, 1 - w)
-            .addScaled(d1, w);
+            .addScaled(kd[k], 1 - w)
+            .addScaled(kd[k + 1], w);
         }
         return out;
     }

@@ -21,7 +21,7 @@
  *   - gizmo 拖动走 `edit.add(op, suppressOp=true)`（不执行 do()），所以 op 的行号/索引必须在
  *     提交前算好传进去 —— 与 `splats-transform-handler.ts` 的 P0-5 是同一个坑。
  */
-import { Button, Container, Label, NumericInput } from '@playcanvas/pcui';
+import { Button, Container, Label, SliderInput } from '@playcanvas/pcui';
 import { Entity, Mat4, Quat, Ray, TranslateGizmo, Vec3, Vec4 } from 'playcanvas';
 
 import { BendPaletteOp, MultiOp, SelectOp } from '../core/edit-ops';
@@ -128,13 +128,33 @@ class BendTool {
             status.text = key ? i18n.t(key) : '';
         };
 
-        const ringsInput = new NumericInput({ class: 'bend-numeric', precision: 0, step: 4, value: 24, min: 4, max: 64 });
-        const radiusInput = new NumericInput({ class: 'bend-numeric', precision: 4, step: 0.0005, value: 0.002 });
+        // 生成/重建之后的状态：把"环数（自适应算出来的）/锚点数"直接写出来，
+        // 否则用户不知道现在有几环、加没加上锚点
+        const setReadyStatus = (extra?: string) => {
+            if (!current) {
+                setStatus('bend.ready');
+                return;
+            }
+            const rings = current.path.length;
+            const anchors = current.path.anchors.length;
+            const tail = extra ?? i18n.t('bend.ready');
+            status.text = `${tail} · ${rings}× · ${anchors}A`;
+        };
 
-        const ringsLabel = new Label({ class: 'select-toolbar-label', text: 'Rings' });
-        i18n.bindText(ringsLabel, 'bend.rings');
-        const radiusLabel = new Label({ class: 'select-toolbar-label', text: 'Radius' });
+        // 环数改成**自适应**（按半径与路径长度算），所以没有"环数"输入了。
+        // 唯一的手调量是"环大小"= 影响半径，用滑块实时调；值用**占柄长的百分比**表示，
+        // 这样换模型（单位不同）也不用换算。
+        const radiusLabel = new Label({ class: 'select-toolbar-label', text: 'Size' });
         i18n.bindText(radiusLabel, 'bend.radius');
+        const radiusSlider = new SliderInput({
+            class: 'bend-slider',
+            min: 0.3,
+            max: 8,
+            step: 0.1,
+            value: 3,
+            precision: 1
+        });
+        const radiusValue = new Label({ class: ['select-toolbar-label', 'bend-radius-value'], text: '3.0%' });
 
         const buildButton = new Button({ class: ['select-toolbar-button', 'bend-build'] });
         i18n.bindText(buildButton, 'bend.build');
@@ -159,10 +179,9 @@ class BendTool {
         });
         toolbar.append(hint);
         toolbar.append(status);
-        toolbar.append(ringsLabel);
-        toolbar.append(ringsInput);
         toolbar.append(radiusLabel);
-        toolbar.append(radiusInput);
+        toolbar.append(radiusSlider);
+        toolbar.append(radiusValue);
         toolbar.append(buildButton);
         toolbar.append(applyButton);
         toolbar.append(clearButton);
@@ -196,16 +215,17 @@ class BendTool {
             // 锚点模型：把"被拖到的位置"换成该锚点的位移，然后由位移沿弧长插出整条
             // 变形中心线，再反解每环刚体变换（见 bend-core 的锚点模型注释）。
             // 位移是有界的（最大就是拖动量），所以结构上不可能把高斯甩出去。
-            const anchor = selectedRing;
             if (session.targetMode) {
                 setStatus('bend.target-mode');
                 return;
             }
-            if (!session.path.anchorFlags[anchor]) {
+            const anchor = session.path.ringAnchor(selectedRing);
+            if (!anchor) {
                 setStatus('bend.constraint-ring');
                 return;
             }
-            session.path.anchorDisp[anchor].sub2(v, session.path.rings[anchor]);
+            // 位移 = 拖到的位置 − 该环原始位置；由位移沿弧长插出整条变形中心线
+            anchor.disp.sub2(v, session.path.rings[selectedRing]);
             session.path.ringTransformsFromAnchors(session.ringMats);
             session.dirty = true;
             updateLive();
@@ -223,8 +243,34 @@ class BendTool {
         let current: BendSession = null;
         // 半自动通道读进来的目标折线（画出来给用户看）
         let targetPath: Vec3[] = [];
-        // 用户是否动过半径输入（没动过就自动按柄长估）
+
+
+        // 半径用"占柄长的百分比"表示（跨模型单位通用）：3% 是默认值
+        let displayRadiusPct = 3;
         let radiusTouched = false;
+
+        const polylineLength = (pts: Vec3[]) => {
+            let len = 0;
+            for (let i = 1; i < pts.length; i++) {
+                len += pts[i].distance(pts[i - 1]);
+            }
+            return len;
+        };
+
+        const radiusPctToAbs = (pct: number, pts: Vec3[]) => {
+            const len = polylineLength(pts);
+            return Math.max(1e-6, (pct / 100) * (len > 0 ? len : 1e-3));
+        };
+
+        // 反推百分比（读入 JSON 后要把滑块同步到 JSON 里的绝对半径上）
+        const syncRadiusSlider = (radiusAbs: number, pts: Vec3[]) => {
+            const len = polylineLength(pts);
+            if (len > 0) {
+                displayRadiusPct = clamp((radiusAbs / len) * 100, 0.3, 8);
+                radiusSlider.value = displayRadiusPct;
+                radiusValue.text = `${displayRadiusPct.toFixed(1)}%`;
+            }
+        };
 
         const updateButtons = () => {
             buildButton.enabled = !!splat && controlPoints.length >= 2;
@@ -233,7 +279,7 @@ class BendTool {
             // 「锚点」按钮：把选中的那一环升级/降级成锚点（首尾两环恒为锚点）
             anchorButton.enabled = !!current && selectedRing > 0 && selectedRing < (current.path.length - 1);
             if (anchorButton.dom) {
-                anchorButton.class[current && current.path.anchorFlags[selectedRing] ? 'add' : 'remove']('active');
+                anchorButton.class[current && selectedRing >= 0 && current.path.ringAnchor(selectedRing) ? 'add' : 'remove']('active');
             }
         };
 
@@ -254,8 +300,10 @@ class BendTool {
         const ringCircleRadius = (session: BendSession, i: number) => {
             const rings = session.path.length;
             const spacing = rings > 1 ? session.path.totalLength() / (rings - 1) : 0;
-            const base = Math.max(session.path.radius, spacing * 0.35);
-            return i === 0 ? base * 0.7 : base;
+            // 拖动滑块时先用"预览半径"（不重建会话），松手后会话里的 radius 才真正变
+            const preview = (displayRadiusPct / 100) * session.path.totalLength();
+            const base = Math.max(preview, session.path.radius, spacing * 0.5);
+            return base;
         };
 
         // 环圆圈上第 s 个采样点的**世界坐标**（先本地构圆，再依次过环变换和实体变换）。
@@ -304,7 +352,7 @@ class BendTool {
         const refreshGizmo = () => {
             gizmo.detach();
             // 只有**锚点**才出现 gizmo：锚点之间的环是约束环，只负责分权重，不能单独拖
-            if (!active || !current || selectedRing < 0 || !current.path.anchorFlags[selectedRing]) {
+            if (!active || !current || selectedRing < 0 || !current.path.ringAnchor(selectedRing)) {
                 return;
             }
             ringWorld(current, selectedRing, v);
@@ -437,9 +485,10 @@ class BendTool {
             }
             cancelSession();
 
-            const path = new BendPath(points, ringCount, radius);
-            // 默认锚点：首尾 + 中段两个（影响范围更局部）
-            path.initAnchors();
+            // 环数传 0 = 自适应（按半径与路径长度算）；锚点一律**不自动创建**，
+            // 生成后全是"约束环"，锚点要用户手动加（点环 -> 按「锚点」）
+            const path = new BendPath(points, 0, radius);
+            path.clearAnchors();
             const { splatData } = splat;
             const px = splatData.getProp('x') as Float32Array;
             const py = splatData.getProp('y') as Float32Array;
@@ -525,11 +574,43 @@ class BendTool {
                 targetMode: false
             };
 
+            path.snapAnchorsToRings();
             selectedRing = -1;
             updateButtons();
             refreshGizmo();
             scene.forceRender = true;
             return null;
+        };
+
+        /**
+         * 用当前的控制点 + 滑块半径重建会话，但**保留已有锚点**。
+         *
+         * 锚点存的是弧长参数（0..1）而不是环号，所以环数随半径变了也不会丢；
+         * 重建后把位移按弧长挂回去，用户松手就能看到"同一处锚点、新的环大小"。
+         */
+        const rebuildKeepingAnchors = () => {
+            const session = current;
+            if (!session || session.committed || controlPoints.length < 2) {
+                return;
+            }
+            const keep = session.targetMode ?
+                null :
+                session.path.anchors.map(a => ({ s: a.s, disp: a.disp.clone() }));
+            const radius = radiusPctToAbs(radiusSlider.value, controlPoints);
+            const err = buildSession(controlPoints, 0, radius);
+            if (err) {
+                setStatus(err);
+                return;
+            }
+            if (keep && keep.length > 0) {
+                current.path.anchors = keep;
+                // 环数变了，锚点要吸附回最近的环，否则找不到它
+                current.path.snapAnchorsToRings();
+                current.path.ringTransformsFromAnchors(current.ringMats);
+                current.dirty = session.dirty;
+                updateLive();
+            }
+            setReadyStatus();
         };
 
         // ---- 提交（入历史，可撤销）----
@@ -589,12 +670,13 @@ class BendTool {
                 return;
             }
 
-            const radius = typeof stalk.radius === 'number' ? stalk.radius : radiusInput.value;
-            radiusInput.value = radius;
-            const ringCount = clamp(src.length, 4, 64);
-            ringsInput.value = ringCount;
-
             controlPoints = src.map(p => p.clone());
+            // 环数与 JSON 折线点数 1:1（不足/超出就全留），半径取 JSON 给的绝对值
+            const ringCount = clamp(src.length, BendPath.MIN_RINGS, BendPath.MAX_RINGS);
+            const radius = typeof stalk.radius === 'number' ?
+                stalk.radius :
+                radiusPctToAbs(radiusSlider.value, src);
+            syncRadiusSlider(radius, src);
             const err = buildSession(src, ringCount, radius);
             if (err) {
                 setStatus(err);
@@ -638,24 +720,21 @@ class BendTool {
             if (controlPoints.length < 2) {
                 return;
             }
-            const rings = clamp(Math.round(ringsInput.value || 24), 4, 64);
-            let radius = radiusInput.value;
-            if (!radiusTouched || !(radius > 0)) {
-                // 用户没动过半径 => 按路径长度的 3% 自动估一个。
-                // 模型单位是任意的（一份数据 1 unit = 1 m，另一份可能是 1 cm），所以默认值
-                // 不能写死成"米"，只能按柄自身的长度定。
-                radius = Math.max(1e-6, 0.03 * new BendPath(controlPoints, rings, 1e-6).totalLength());
-                radiusInput.value = radius;
+            // 环数交给 BendPath 自适应（传 0），唯一手调量是滑块上的"环大小"
+            const radius = radiusPctToAbs(radiusSlider.value, controlPoints);
+            const err = buildSession(controlPoints, 0, radius);
+            if (err) {
+                setStatus(err);
+            } else {
+                setReadyStatus();
             }
-            const err = buildSession(controlPoints, rings, radius);
-            setStatus(err ?? 'bend.ready');
         });
         anchorButton.on('click', () => {
             const session = current;
             if (!session || selectedRing <= 0 || selectedRing >= session.path.length - 1) {
                 return;
             }
-            const isAnchor = session.path.toggleAnchor(selectedRing);
+            const isAnchor = session.path.toggleAnchorAt(session.path.arcParams()[selectedRing]);
             setStatus(isAnchor ? 'bend.anchor-selected' : 'bend.constraint-ring');
             updateButtons();
             refreshGizmo();
@@ -669,18 +748,22 @@ class BendTool {
             scene.forceRender = true;
         });
 
-        ringsInput.on('change', () => {
-            // 改环数必须重建（槽布局跟着变）
-            if (current && !current.committed && controlPoints.length >= 2) {
-                buildSession(controlPoints, clamp(Math.round(ringsInput.value || 24), 4, 64), radiusInput.value);
-            }
+        // 滑块拖动过程中只改**画出来的圈**（实时手感）；松手才重建会话
+        // （重建要重算影响集 + 重新分配调色板槽，一次 ~百毫秒量级，拖动中做会卡）
+        radiusSlider.on('drag', () => {
+            displayRadiusPct = radiusSlider.value;
+            radiusValue.text = `${radiusSlider.value.toFixed(1)}%`;
+            scene.forceRender = true;
         });
-        radiusInput.on('change', () => {
+        // 环大小的"落地"动作（滑块松手 / 验收钩子共用同一条路径）
+        const applySizePct = (pct: number) => {
             radiusTouched = true;
-            if (current && !current.committed && controlPoints.length >= 2) {
-                buildSession(controlPoints, clamp(Math.round(ringsInput.value || 24), 4, 64), radiusInput.value);
-            }
-        });
+            displayRadiusPct = clamp(pct, 0.3, 8);
+            radiusSlider.value = displayRadiusPct;
+            radiusValue.text = `${displayRadiusPct.toFixed(1)}%`;
+            rebuildKeepingAnchors();
+        };
+        radiusSlider.on('change', () => applySizePct(radiusSlider.value));
 
         // ---- 覆盖层：环 + 折线 + 控制点 + 目标折线 ----
         overlay.provider = (writer: OverlayWriter) => {
@@ -726,7 +809,7 @@ class BendTool {
                 }
 
                 // 锚点：额外套一个方框（可拖），和约束环的圆圈区分开
-                if (session.path.anchorFlags[i]) {
+                if (session.path.ringAnchor(i)) {
                     const boxR = ringCircleRadius(session, i) * 1.35;
                     for (let s = 0; s < 4; s++) {
                         ringBoxPoint(session, i, s, boxR, w);
@@ -842,7 +925,7 @@ class BendTool {
                 const hit = pickRing(clickX, clickY);
                 if (hit >= 0) {
                     selectedRing = hit;
-                    setStatus(current.path.anchorFlags[hit] ? 'bend.anchor-selected' : 'bend.constraint-ring');
+                    setStatus(current.path.ringAnchor(hit) ? 'bend.anchor-selected' : 'bend.constraint-ring');
                     updateButtons();
                     refreshGizmo();
                     scene.forceRender = true;
@@ -951,7 +1034,19 @@ class BendTool {
                 hasSplat: !!splat,
                 controlPoints: controlPoints.length,
                 rings: current ? current.path.length : 0,
-                anchors: current ? current.path.anchorIndices() : [],
+                anchors: (() => {
+                    if (!current) {
+                        return [];
+                    }
+                    const arc = current.path.arcParams();
+                    const out: number[] = [];
+                    for (let i = 0; i < current.path.length; i++) {
+                        if (current.path.ringAnchor(i, arc)) {
+                            out.push(i);
+                        }
+                    }
+                    return out;
+                })(),
                 ringPos,
                 selected: selectedRing,
                 dirty: current ? current.dirty : false,
@@ -965,14 +1060,33 @@ class BendTool {
          * 只在 `docs/verify/verify-bend.cjs` 里用，走的和 gizmo transform:move 完全同一条路。
          */
         events.function('bend.dragAnchor', (index: number, dx: number, dy: number, dz: number) => {
-            if (!current || !current.path.anchorFlags[index]) {
+            const anchor = current?.path.ringAnchor(index);
+            if (!anchor) {
                 return false;
             }
-            current.path.anchorDisp[index].set(dx, dy, dz);
+            anchor.disp.set(dx, dy, dz);
             current.path.ringTransformsFromAnchors(current.ringMats);
             current.dirty = true;
             updateLive();
             return true;
+        });
+
+        // 验收用：把"环大小"设成指定百分比（等价于拖滑块松手）
+        events.function('bend.setSizePct', (pct: number) => {
+            applySizePct(pct);
+            return displayRadiusPct;
+        });
+
+        // 验收用：把第 i 环设成/取消锚点（等价于选中它再按「锚点」）
+        events.function('bend.toggleAnchor', (index: number) => {
+            if (!current || index < 0 || index >= current.path.length) {
+                return false;
+            }
+            const on = current.path.toggleAnchorAt(current.path.arcParams()[index]);
+            updateButtons();
+            refreshGizmo();
+            scene.forceRender = true;
+            return on;
         });
 
         events.on('selection.changed', (selection: Splat) => {

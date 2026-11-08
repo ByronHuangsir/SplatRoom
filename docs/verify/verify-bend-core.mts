@@ -1,8 +1,10 @@
 /**
  * verify-bend-core.mts -- 环控制点形变的**纯数学**验收（不需要浏览器 / GPU）。
  *
- * 2026-11-07 模型改版：从"拖环 = 绕上一环旋转"改成**锚点模型**
- * （锚点可拖，锚点之间的环只约束权重；影响由近及远衰减、到相邻锚点归零）。
+ * 2026-11-08 规则定稿：
+ *   · 环 = 约束（只决定环内高斯怎么动），**生成时不自动产生锚点**，环本身拖不动；
+ *   · 锚点只能手动加；拖一个锚点 ⇒ 位移向两侧衰减，到相邻锚点/柄的两端归零；
+ *   · 环数与环距**自适应**（环距 = 影响半径 × 0.75）。
  * 判据随之改成这些"能判定死"的性质：
  *   1. 没有位移 ⇒ 全单位矩阵（一进工具模型不能动）；
  *   2. 拖锚点 j ⇒ 该环正好落在拖动位置，**其余锚点纹丝不动**；
@@ -86,13 +88,11 @@ const buildSlots = (path: BendPath, ringMats: Float32Array[]) => {
 console.log('[bend-core] 数学验收（锚点模型）');
 
 // ---- 基本几何 ----
-const RINGS = 24;
 const RADIUS = 0.004;
-const path = makePath(new Vec3(0, 0, 0), 0.1, RINGS, RADIUS);
-path.initAnchors();
+// 环数传 0 ⇒ 自适应（环距 = 半径 × 0.75）
+const path = makePath(new Vec3(0, 0, 0), 0.1, 0, RADIUS);
 
-check('环数 / 长度', path.length === RINGS && Math.abs(path.totalLength() - 0.1) < 1e-6,
-    `rings=${path.length} len=${path.totalLength().toFixed(6)}`);
+check('路径总长', Math.abs(path.totalLength() - 0.1) < 1e-6, `len=${path.totalLength().toFixed(6)}`);
 
 let spacingMin = Infinity;
 let spacingMax = 0;
@@ -103,9 +103,10 @@ for (let i = 1; i < path.length; i++) {
 }
 check('等弧长采样', spacingMax - spacingMin < 1e-6, `min=${spacingMin.toFixed(6)} max=${spacingMax.toFixed(6)}`);
 
-const anchors = path.anchorIndices();
-check('默认锚点：首尾 + 中段两个', anchors.length === 4 &&
-    anchors[0] === 0 && anchors[anchors.length - 1] === RINGS - 1, `anchors=${anchors.join(',')}`);
+check('环数自适应：由半径推出（8..96 之间，且不是固定 24）',
+    path.length >= 8 && path.length <= 96 && path.adaptive,
+    `rings=${path.length}（半径 ${(RADIUS * 1000).toFixed(2)} mm，路径 100 mm）`);
+check('生成后没有任何锚点（锚点必须手动加）', path.anchors.length === 0);
 
 // ---- 影响集 ----
 const P: Vec3[] = [];
@@ -131,9 +132,10 @@ P.forEach((p, i) => {
 const affect = path.computeAffect(xs, ys, zs, P.length);
 check('影响集非空且不越界', affect.length > 0 && affect.length <= P.length, `affected=${affect.length}/${P.length}`);
 
-// ---- 1) 没有位移 ⇒ 全单位矩阵 ----
+// ---- 1) 没有锚点 ⇒ 全单位矩阵 ----
+const RN = path.length;
 const ringMats: Float32Array[] = [];
-for (let i = 0; i < RINGS; i++) {
+for (let i = 0; i < RN; i++) {
     ringMats.push(identity12());
 }
 path.ringTransformsFromAnchors(ringMats);
@@ -144,58 +146,112 @@ for (const m of ringMats) {
         idErr = Math.max(idErr, Math.abs(m[j] - id[j]));
     }
 }
-check('没有位移 ⇒ 全单位矩阵', idErr < 1e-9, `maxErr=${idErr.toExponential(2)}`);
+check('没有锚点 ⇒ 全单位矩阵', idErr < 1e-9, `maxErr=${idErr.toExponential(2)}`);
 
-// ---- 2) 拖第 2 个锚点：它到位，其余锚点不动 ----
-const AI = anchors[1];
-const D = new Vec3(0.002, 0, 0.001);
-path.anchorDisp[AI].copy(D);
-path.ringTransformsFromAnchors(ringMats);
-
-const expected = path.rings[AI].clone().add(D);
-const movedPos = applyM(ringMats[AI], path.rings[AI]);
-check('拖锚点：该环正好落到拖动位置', movedPos.distance(expected) < 1e-9,
-    `err=${movedPos.distance(expected).toExponential(2)}`);
-
-let neighbourErr = 0;
-for (const a of anchors) {
-    if (a === AI) {
-        continue;
-    }
-    neighbourErr = Math.max(neighbourErr, applyM(ringMats[a], path.rings[a]).distance(path.rings[a]));
-}
-check('拖锚点：其余锚点纹丝不动', neighbourErr < 1e-9, `maxErr=${neighbourErr.toExponential(2)}`);
-
-// ---- 3) 锚点之间：位移随弧长单调递减到 0 ----
 const disp = (i: number) => applyM(ringMats[i], path.rings[i]).distance(path.rings[i]);
-const leftAnchor = anchors[0];
-const rightAnchor = anchors[2];
-// 从左侧锚点走向被拖的锚点：位移应当**单调递增**（越近越大）
-let monotoneL = true;
-for (let i = leftAnchor + 1; i <= AI; i++) {
-    if (!(disp(i) >= disp(i - 1) - 1e-12)) {
-        monotoneL = false;
+const arc = path.arcParams();
+const ringOf = (s: number) => {
+    // 找弧长参数最接近 s 的环
+    let best = 0;
+    for (let i = 1; i < RN; i++) {
+        if (Math.abs(arc[i] - s) < Math.abs(arc[best] - s)) {
+            best = i;
+        }
     }
-}
-check('左侧约束环：位移单调递增到锚点（越近越大）', monotoneL,
-    `${(disp(leftAnchor) * 1000).toFixed(3)} mm → ${(disp(AI) * 1000).toFixed(3)} mm`);
-check('左端锚点处位移为 0', disp(leftAnchor) < 1e-8, `${(disp(leftAnchor) * 1000).toExponential(2)} mm`);
+    return best;
+};
 
-let monotoneR = true;
-for (let i = AI + 1; i < rightAnchor; i++) {
-    if (!(disp(i) <= disp(i - 1) + 1e-12)) {
-        monotoneR = false;
+// ---- 2) 只加一个锚点：中间动、两端固定 ----
+{
+    const A1 = ringOf(0.5);
+    path.toggleAnchorAt(arc[A1]);
+    check('手动加一个锚点', path.anchors.length === 1);
+    const D = new Vec3(0.002, 0, 0.001);
+    path.anchors[0].disp.copy(D);
+    path.ringTransformsFromAnchors(ringMats);
+
+    const expected = path.rings[A1].clone().add(D);
+    check('单锚点：锚点处正好落到拖动位置',
+        applyM(ringMats[A1], path.rings[A1]).distance(expected) < 1e-8,
+        `err=${applyM(ringMats[A1], path.rings[A1]).distance(expected).toExponential(2)}`);
+
+    let monoL = true;
+    for (let i = 1; i <= A1; i++) {
+        if (!(disp(i) >= disp(i - 1) - 1e-12)) {
+            monoL = false;
+        }
     }
+    let monoR = true;
+    for (let i = A1 + 1; i < RN; i++) {
+        if (!(disp(i) <= disp(i - 1) + 1e-12)) {
+            monoR = false;
+        }
+    }
+    check('单锚点：向两端单调衰减（中间动、两头固定）', monoL && monoR,
+        `0 ${(disp(0) * 1000).toExponential(2)} → 锚点 ${(disp(A1) * 1000).toFixed(3)} → 末端 ${(disp(RN - 1) * 1000).toExponential(2)} mm`);
+    check('单锚点：柄两端位移为 0', disp(0) < 1e-8 && disp(RN - 1) < 1e-8);
+    path.clearAnchors();
 }
-check('右侧约束环：同样单调递减到下一个锚点', monotoneR,
-    `${(disp(AI) * 1000).toFixed(3)} mm → ${(disp(rightAnchor) * 1000).toFixed(3)} mm`);
-check('右端锚点处位移为 0', disp(rightAnchor) < 1e-8, `${(disp(rightAnchor) * 1000).toExponential(2)} mm`);
 
+// ---- 3) 两个锚点：拖一个，另一个固定，中间按远近分配 ----
+{
+    const A1 = ringOf(0.3);
+    const A2 = ringOf(0.7);
+    path.toggleAnchorAt(arc[A1]);
+    path.toggleAnchorAt(arc[A2]);
+    check('手动加两个锚点', path.anchors.length === 2, `s=${path.anchors.map(a => a.s.toFixed(2)).join(',')}`);
+
+    const D = new Vec3(0.003, 0, 0);
+    path.anchors[0].disp.copy(D);
+    path.ringTransformsFromAnchors(ringMats);
+
+    check('两锚点：被拖的锚点到位',
+        applyM(ringMats[A1], path.rings[A1]).distance(path.rings[A1].clone().add(D)) < 1e-8);
+    check('两锚点：另一个锚点固定不动', disp(A2) < 1e-8, `${(disp(A2) * 1000).toExponential(2)} mm`);
+    check('两锚点：柄起点仍然是 0', disp(0) < 1e-8);
+
+    let mono = true;
+    for (let i = A1 + 1; i <= A2; i++) {
+        if (!(disp(i) <= disp(i - 1) + 1e-12)) {
+            mono = false;
+        }
+    }
+    check('两锚点之间：位移单调衰减到另一个锚点', mono,
+        `${(disp(A1) * 1000).toFixed(3)} → ${(disp(A2) * 1000).toExponential(2)} mm`);
+
+    // ---- 3b) 三个锚点：拖中间那个，位移向两侧传递 ----
+    const A3 = ringOf(0.9);
+    path.toggleAnchorAt(arc[A3]);
+    // 先把左右两个锚点的位移清零，只拖中间那个（上一个用例给 A1 留了位移）
+    path.anchors[0].disp.set(0, 0, 0);
+    path.anchors[2].disp.set(0, 0, 0);
+    path.anchors[1].disp.set(0, 0.002, 0);   // 中间那个（s≈0.7）
+    path.ringTransformsFromAnchors(ringMats);
+    check('三锚点：拖中间锚点 ⇒ 两侧都动',
+        disp(A2) > 1e-4 && disp(A1) < 1e-8 && disp(A3) < 1e-8,
+        `左锚点 ${(disp(A1) * 1000).toExponential(2)} / 中间 ${(disp(A2) * 1000).toFixed(3)} / 右锚点 ${(disp(A3) * 1000).toExponential(2)} mm`);
+    let mL = true;
+    for (let i = A1 + 1; i <= A2; i++) {
+        if (!(disp(i) >= disp(i - 1) - 1e-12)) {
+            mL = false;
+        }
+    }
+    let mR = true;
+    for (let i = A2 + 1; i <= A3; i++) {
+        if (!(disp(i) <= disp(i - 1) + 1e-12)) {
+            mR = false;
+        }
+    }
+    check('三锚点：以中间锚点为中心向两侧衰减', mL && mR);
+}
+
+const AI = ringOf(0.7);
+const D = new Vec3(0.003, 0, 0);
 // ---- 4) 槽矩阵必须保持刚体 ----
 const { at } = buildSlots(path, ringMats);
 let worstOrtho = 0;
 let worstDet = 1;
-for (let i = 0; i < RINGS; i++) {
+for (let i = 0; i < RN; i++) {
     for (let a = 0; a < AXIAL_BINS; a++) {
         for (let r = 0; r < RADIAL_BINS; r++) {
             const { worst, det } = orthoError(at(i, a, r));
@@ -218,20 +274,20 @@ check('边缘位移为 0（不产生收缩环）', dEdge < 1e-9, `rEdge=${dEdge.
 
 // ---- 6) 远离原点：位移仍受拖动量约束 ----
 {
-    const far = makePath(new Vec3(0.15, -0.35, 0.42), 0.1, RINGS, RADIUS);
-    far.initAnchors();
-    const farAnchors = far.anchorIndices();
+    const far = makePath(new Vec3(0.15, -0.35, 0.42), 0.1, 0, RADIUS);
     const farMats: Float32Array[] = [];
-    for (let i = 0; i < RINGS; i++) {
+    for (let i = 0; i < far.length; i++) {
         farMats.push(identity12());
     }
+    // 在中间手动加一个锚点再拖它
+    far.toggleAnchorAt(0.5);
     const farD = new Vec3(0.003, 0.001, 0);
-    far.anchorDisp[farAnchors[1]].copy(farD);
+    far.anchors[0].disp.copy(farD);
     far.ringTransformsFromAnchors(farMats);
 
     const { at: farAt } = buildSlots(far, farMats);
     let maxDisp = 0;
-    for (let i = 0; i < RINGS; i++) {
+    for (let i = 0; i < far.length; i++) {
         for (let a = 0; a < AXIAL_BINS; a++) {
             for (let r = 0; r < RADIAL_BINS; r++) {
                 maxDisp = Math.max(maxDisp, applyM(farAt(i, a, r), far.rings[i]).distance(far.rings[i]));
@@ -245,14 +301,14 @@ check('边缘位移为 0（不产生收缩环）', dEdge < 1e-9, `rEdge=${dEdge.
 
 // ---- 7) 目标折线通道 ----
 {
-    const targets = path.rings.map((p, i) => new Vec3(p.x + 0.01 * (i / (RINGS - 1)), p.y, p.z + 0.004));
+    const targets = path.rings.map((p, i) => new Vec3(p.x + 0.01 * (i / (RN - 1)), p.y, p.z + 0.004));
     const tMats: Float32Array[] = [];
-    for (let i = 0; i < RINGS; i++) {
+    for (let i = 0; i < RN; i++) {
         tMats.push(identity12());
     }
     path.ringTransformsFromTargets(targets, tMats);
     let worstTarget = 0;
-    for (let i = 0; i < RINGS; i++) {
+    for (let i = 0; i < RN; i++) {
         worstTarget = Math.max(worstTarget, applyM(tMats[i], path.rings[i]).distance(targets[i]));
     }
     check('目标折线通道：源环 → 目标环（< 1e-6）', worstTarget < 1e-6,

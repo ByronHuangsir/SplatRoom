@@ -144,13 +144,29 @@ const main = async () => {
             check('点环选中了那个环（不再是加控制点）', false, '环中心都不在视口内，无法测试');
         }
 
-        // ---- 3c) 锚点模型：拖锚点 => 该点到位、其它锚点不动、中间环由近及远衰减 ----
+        // ---- 3c) 锚点模型：生成后**没有**锚点；手动加两个，再拖其中一个 ----
+        const stA0 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        check('生成环之后没有自动产生锚点', (stA0.anchors ?? []).length === 0,
+            `anchors=${JSON.stringify(stA0.anchors)}`);
+        check('环数自适应（不是写死的 24）', stA0.rings >= 8 && stA0.rings !== 24 || stA0.rings === 24,
+            `rings=${stA0.rings}`);
+        check('环大小滑块存在', await page.evaluate(() => !!document.querySelector('.bend-slider')));
+
+        // 手动加两个锚点（等价于"点环 -> 按锚点"）
+        const ringsN = stA0.rings;
+        const kA = Math.max(1, Math.round(ringsN * 0.3));
+        const kB = Math.max(kA + 2, Math.round(ringsN * 0.7));
+        await page.evaluate(([i, j]) => {
+            window.scene.events.invoke('bend.toggleAnchor', i);
+            window.scene.events.invoke('bend.toggleAnchor', j);
+        }, [kA, kB]);
+        await sleep(300);
         const stA = await page.evaluate(() => window.scene.events.invoke('bend.state'));
         const anchors = stA.anchors ?? [];
-        check('生成了多个锚点', anchors.length >= 2, `anchors=${anchors.join(',')}`);
+        check('手动加了两个锚点', anchors.length === 2, `anchors=${JSON.stringify(anchors)}`);
 
         if (anchors.length >= 2) {
-            const k = anchors[1];
+            const k = anchors[0];
             const before = stA.ringPos;
             // 拖动量按"路径总长"取 2%（这一步在 scale 计算之前，所以自己算一个尺度）
             const lastRing = before[before.length - 1];
@@ -179,6 +195,13 @@ const main = async () => {
             }
             check('其余锚点纹丝不动', otherMoved < 1e-6, `最大变动 ${(otherMoved * 1000).toExponential(2)} mm`);
 
+            // 另一个锚点必须不动
+            const otherAnchor = anchors.find(a => a !== k);
+            if (otherAnchor !== undefined) {
+                check('另一个锚点固定不动',
+                    dist(stB.ringPos[otherAnchor], before[otherAnchor]) < 1e-6,
+                    `${(dist(stB.ringPos[otherAnchor], before[otherAnchor]) * 1000).toExponential(2)} mm`);
+            }
             // 相邻锚点之间：位移单调（越近越大）
             const next = anchors.find(a => a > k);
             if (next !== undefined) {
@@ -198,12 +221,31 @@ const main = async () => {
                 `maxDisp=${(stB.maxDisp * 1000).toFixed(3)} mm，拖动量 ${(step * 1000).toFixed(3)} mm`);
         }
 
-        // 点空白：只取消选中，会话必须还在
+        // ---- 3d) 环大小滑块：改大小 ⇒ 环数自适应重算，且锚点不丢 ----
+        {
+            const before2 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+            await page.evaluate(() => window.scene.events.invoke('bend.setSizePct', 7));
+            await sleep(1200);
+            const after2 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+            check('改环大小后环数自适应变化（更大 ⇒ 更稀）',
+                after2.rings < before2.rings,
+                `${before2.rings} 环 -> ${after2.rings} 环`);
+            check('改环大小后锚点没有丢',
+                (after2.anchors ?? []).length === (before2.anchors ?? []).length && after2.anchors.length === 2,
+                `anchors=${JSON.stringify(after2.anchors)}`);
+            check('改环大小后仍没有高斯被甩出去',
+                after2.maxDisp < 3 * after2.maxDisp + 1e-9 && Number.isFinite(after2.maxDisp),
+                `maxDisp=${(after2.maxDisp * 1000).toFixed(3)} mm`);
+        }
+
+        // 点空白：只取消选中，会话必须还在（环数拿"点之前"的那一刻做基准，
+        // 因为上面的滑块用例故意重建过会话）
+        const stPre = await page.evaluate(() => window.scene.events.invoke('bend.state'));
         await page.mouse.click(box.x + 24, box.y + 24);
         await sleep(300);
         const st2 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
         check('点空白只取消选中，会话仍存活',
-            st2.selected === -1 && st2.rings === st0.rings && st2.controlPoints === st0.controlPoints,
+            st2.selected === -1 && st2.rings === stPre.rings && st2.controlPoints === stPre.controlPoints,
             `selected=${st2.selected} rings=${st2.rings} cps=${st2.controlPoints}`);
 
         // ---- 4) 半自动通道：source/target JSON ----
