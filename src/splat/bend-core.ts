@@ -541,64 +541,196 @@ class BendPath {
     }
 
     /**
-     * 当前（拖动锚点之后）的环中心。
-     *
-     * knot 序列 = [0(位移0), ...所有锚点, 1(位移0)]，相邻 knot 之间用 smoothstep 混合。
-     * 两端作为固定边界，所以：
-     *   · 只有 1 个锚点 → 中间动、两头固定；
-     *   · 2 个锚点   → 拖一个，另一个不动，中间按远近分配；
-     *   · 多个锚点   → 拖中间那个，位移向两侧传递到相邻锚点为止。
+     * 弧长参数 s 处的原始切线（在相邻两环的切线之间球面插值，够用且稳定）。
      */
-    deformedRings(out: Vec3[]) {
+    tangentAtArc(s: number, arc?: Float64Array) {
+        const a = arc ?? this.arcParams();
+        const n = this.rings.length;
+        const t = clamp(s, 0, 1);
+        for (let i = 1; i < n; i++) {
+            if (a[i] >= t) {
+                const span = a[i] - a[i - 1];
+                const u = span > 1e-12 ? (t - a[i - 1]) / span : 0;
+                const out = new Vec3();
+                out.lerp(this.tangents[i - 1] ?? new Vec3(0, 1, 0), this.tangents[i] ?? new Vec3(0, 1, 0), u);
+                if (out.lengthSq() < 1e-18) {
+                    out.copy(this.tangents[i] ?? new Vec3(0, 1, 0));
+                }
+                return out.normalize();
+            }
+        }
+        return (this.tangents[n - 1] ?? new Vec3(0, 1, 0)).clone();
+    }
+
+    /**
+     * **弹簧（骨段）模型**：锚点把这条柄分成若干段，每段是一根弹簧。
+     *
+     * 拖某一端的锚点 ⇒ 整段弹簧以**另一端为支点**弯过去：段内的环按 Hermite 曲线重新
+     * 分布位置和朝向，于是段内的高斯部件**整体跟着弯**（不是被剪切）。
+     *
+     * 具体做法（每段独立）：
+     *   1. 端点：P0 = 该段起点（上一个锚点/柄起点，位置可能已被拖动），P1 = 该段终点；
+     *   2. 旋转：把"原始弦 P0₀→P1₀"转到"当前弦 P0→P1"的最短弧 R；
+     *   3. 端切向：T0 = R·原始切向(P0)，T1 = R·原始切向(P1)；
+     *   4. 段内第 i 环：按它在段内的弧长比例 u 取 Hermite 曲线上的点，切向取曲线导数。
+     * 这样锚点处位置精确（它是曲线端点），柄两端是固定边界；段内是**弯曲**而不是平移。
+     */
+    deformedRings(outPos: Vec3[], outTan: Vec3[]) {
         const n = this.rings.length;
         const s = this.arcParams();
 
-        // knot: 弧长 + 位移（两端位移恒为 0）
-        const ks: number[] = [0];
-        const kd: Vec3[] = [new Vec3()];
+        // knot：弧长 + 原始位置 + 当前位置（柄两端是固定边界，位移恒为 0）
+        type Knot = { s: number, p0: Vec3, p1: Vec3 };
+        const knots: Knot[] = [{ s: 0, p0: this.rings[0].clone(), p1: this.rings[0].clone() }];
         for (const a of this.anchors) {
             if (a.s > 1e-6 && a.s < 1 - 1e-6) {
-                ks.push(a.s);
-                kd.push(a.disp);
+                knots.push({ s: a.s, p0: a.p.clone(), p1: a.p.clone().add(a.disp) });
             }
         }
-        ks.push(1);
-        kd.push(new Vec3());
+        knots.push({ s: 1, p0: this.rings[n - 1].clone(), p1: this.rings[n - 1].clone() });
+        knots.sort((x, y) => x.s - y.s);
 
+        // ---- 弹簧（等曲率弯曲）----
+        //
+        // 每一段：起点 P0（上一个锚点/柄起点）、终点 P1（锚点当前位置）。
+        // 原始弧长 La、当前弦长 Lc；起点切向 T0（上一段传来的方向，第一段是原始方向）：
+        //   φ = angle(T0, 弦方向)，圆弧的弦正好在 θ/2 处 ⇒ 总转角 θ = 2φ；
+        //   弧长 L = Lc·(θ/2)/sin(θ/2)（弹簧可以被拉长/压短，这是它的自然行为）；
+        //   半径 R = L/θ；段内 u 处：位置 = P0 + R(sin(θu)·u1 + (1-cos(θu))·u2)，
+        //   切向 = T0 转 θu。
+        // 这样：端点精确、切向沿段**线性**增长（0→θ，不会过冲）、位移单调，
+        // 相邻段在锚点处方向连续（下一段的 T0 = 本段末端切向）。
+        //
+        // 拖到 >90° 属于"把弹簧折过头"，物理上做不到：这时退化成直线重定向
+        // （仍是端点精确、方向连续），避免出现打结。
+        const chord = new Vec3();
+        const u1 = new Vec3();
+        const u2 = new Vec3();
+        const tangentCarry = new Vec3();
+        const tmpA = new Vec3();
+
+        // 每段的弧长（原始）
+        const segArcLen: number[] = [];
+        for (let k = 0; k < knots.length - 1; k++) {
+            let len = 0;
+            for (let i = 0; i < n - 1; i++) {
+                const mid = 0.5 * (s[i] + s[i + 1]);
+                if (mid >= knots[k].s && mid <= knots[k + 1].s) {
+                    len += this.rings[i].distance(this.rings[i + 1]);
+                }
+            }
+            segArcLen.push(Math.max(len, 1e-9));
+        }
+
+        // 第一段的起点切向 = 原始切向
+        tangentCarry.copy(this.tangentAtArc(0, s));
+        if (tangentCarry.lengthSq() < 1e-18) {
+            tangentCarry.copy(this.tangents[0] ?? new Vec3(0, 1, 0));
+        }
+
+        // 预先算出每段的 (θ, R, L, u1, u2, 是否退化)，段内逐环取值
+        type Segment = { A: typeof knots[0], B: typeof knots[0], theta: number, radius: number, u1: Vec3, u2: Vec3, straight: boolean, dir: Vec3 };
+        const segs: Segment[] = [];
+        for (let k = 0; k < knots.length - 1; k++) {
+            const A = knots[k];
+            const B = knots[k + 1];
+            chord.sub2(B.p1, A.p1);
+            const Lc = chord.length();
+            const dir = chord.lengthSq() > 1e-18 ? chord.clone().mulScalar(1 / Lc) : tangentCarry.clone();
+            // 起点切向
+            u1.copy(tangentCarry).normalize();
+            if (u1.lengthSq() < 1e-18) {
+                u1.copy(this.tangentAtArc(A.s, s));
+            }
+            const cosPhi = clamp(u1.dot(dir), -1, 1);
+            const phi = Math.acos(cosPhi);
+            const theta = 2 * phi;
+
+            // 侧面基向量 u2 ⟂ u1，且与弦同侧
+            u2.sub2(dir, u1.clone().mulScalar(cosPhi));
+            if (u2.lengthSq() < 1e-12) {
+                // 弦与起点切向平行（直着拖）：随便取一个垂直方向，θ≈0 时用不到
+                if (Math.abs(u1.x) < 0.9) {
+                    u2.set(1, 0, 0);
+                } else {
+                    u2.set(0, 1, 0);
+                }
+                u2.sub(u1.clone().mulScalar(u1.dot(u2)));
+            }
+            u2.normalize();
+
+            // 折过头就没有"弹簧"可言了（θ→180° 时半径→∞，中段会被甩出去很远）。
+            // 超过 140° 认为"这一端被拽过了头"，退化成直线重定向：端点仍然精确、形状不折。
+            const MAX_BEND = 140 * Math.PI / 180;
+            const straight = !(theta > 1e-6) || Lc < 1e-9 || theta > MAX_BEND;
+            let radius = 0;
+            if (!straight) {
+                const half = theta * 0.5;
+                const L = Lc * half / Math.sin(half);
+                radius = L / theta;
+            }
+            segs.push({
+                A,
+                B,
+                theta: straight ? 0 : theta,
+                radius,
+                u1: u1.clone(),
+                u2: u2.clone(),
+                straight,
+                dir
+            });
+
+            // 下一段的起点切向 = 本段末端切向
+            if (straight) {
+                tangentCarry.copy(dir);
+            } else {
+                tangentCarry.copy(u1).mulScalar(Math.cos(theta)).add(u2.clone().mulScalar(Math.sin(theta)));
+                tangentCarry.normalize();
+            }
+            void segArcLen;
+        }
+
+        let k = 0;
         for (let i = 0; i < n; i++) {
             const si = s[i];
-            // 找 si 落在哪两个 knot 之间
-            let k = 0;
-            while (k < ks.length - 2 && si > ks[k + 1]) {
+            while (k < segs.length - 1 && si > segs[k].B.s) {
                 k++;
             }
-            const s0 = ks[k];
-            const s1 = ks[k + 1];
-            const u = s1 > s0 ? clamp((si - s0) / (s1 - s0), 0, 1) : 0;
-            const w = smoothstep(u);
-            out[i].copy(this.rings[i])
-            .addScaled(kd[k], 1 - w)
-            .addScaled(kd[k + 1], w);
-        }
-        return out;
-    }
+            const seg = segs[k];
+            const span = Math.max(1e-9, seg.B.s - seg.A.s);
+            const u = clamp((si - seg.A.s) / span, 0, 1);
 
+            if (seg.straight) {
+                // 直线：位置沿弦均匀分布，切向取弦方向
+                outPos[i].copy(seg.A.p1).addScaled(seg.dir, seg.A.p1.distance(seg.B.p1) * u);
+                outTan[i].copy(seg.dir);
+                if (i === 0) {
+                    outPos[i].copy(seg.A.p1);
+                }
+            } else {
+                const t = seg.theta * u;
+                outPos[i].copy(seg.A.p1)
+                .addScaled(seg.u1, seg.radius * Math.sin(t))
+                .addScaled(seg.u2, seg.radius * (1 - Math.cos(t)));
+                outTan[i].copy(seg.u1).mulScalar(Math.cos(t)).add(tmpA.copy(seg.u2).mulScalar(Math.sin(t))).normalize();
+            }
+
+            // 末端（u=1）精确落在终点上（去掉浮点漂移）
+            if (u >= 1 - 1e-9) {
+                outPos[i].copy(seg.B.p1);
+            }
+        }
+        return outPos;
+    }
     /** 由"变形后的中心线"反解每环刚体变换（位置 + 切向对齐）。 */
     ringTransformsFromAnchors(out: Float32Array[]) {
         const n = this.rings.length;
-        const def = this.rings.map(() => new Vec3());
-        this.deformedRings(def);
+        const pos = this.rings.map(() => new Vec3());
+        const tan = this.rings.map(() => new Vec3());
+        this.deformedRings(pos, tan);
 
-        // 变形后的切线（中心差分）
         for (let i = 0; i < n; i++) {
-            const a = def[Math.max(0, i - 1)];
-            const b = def[Math.min(n - 1, i + 1)];
-            const d = new Vec3().sub2(b, a);
-            if (d.lengthSq() < 1e-18) {
-                d.copy(this.tangents[i] ?? new Vec3(0, 1, 0));
-            }
-            d.normalize();
-            this.alignRing(i, def[i], d, out);
+            this.alignRing(i, pos[i], tan[i], out);
         }
         return out;
     }

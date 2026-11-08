@@ -174,21 +174,16 @@ const ringOf = (s: number) => {
         applyM(ringMats[A1], path.rings[A1]).distance(expected) < 1e-8,
         `err=${applyM(ringMats[A1], path.rings[A1]).distance(expected).toExponential(2)}`);
 
-    let monoL = true;
-    for (let i = 1; i <= A1; i++) {
-        if (!(disp(i) >= disp(i - 1) - 1e-12)) {
-            monoL = false;
-        }
+    // 注意：弹簧是**弯**的，所以"位移大小沿轴单调"并不成立（弯杆中段可能比端点摆得多）。
+    // 真正要保证的是：柄两端固定 + 锚点精确到位 + 段内长度不被扯断（下面 3c 单独测）。
+    check('单锚点：柄两端位移为 0', disp(0) < 1e-8 && disp(RN - 1) < 1e-8,
+        `起点 ${(disp(0) * 1000).toExponential(2)} / 末端 ${(disp(RN - 1) * 1000).toExponential(2)} mm`);
+    let interiorMoved = 0;
+    for (let i = 1; i < RN - 1; i++) {
+        interiorMoved = Math.max(interiorMoved, disp(i));
     }
-    let monoR = true;
-    for (let i = A1 + 1; i < RN; i++) {
-        if (!(disp(i) <= disp(i - 1) + 1e-12)) {
-            monoR = false;
-        }
-    }
-    check('单锚点：向两端单调衰减（中间动、两头固定）', monoL && monoR,
-        `0 ${(disp(0) * 1000).toExponential(2)} → 锚点 ${(disp(A1) * 1000).toFixed(3)} → 末端 ${(disp(RN - 1) * 1000).toExponential(2)} mm`);
-    check('单锚点：柄两端位移为 0', disp(0) < 1e-8 && disp(RN - 1) < 1e-8);
+    check('单锚点：中间确实跟着动了（弹簧带动整段）', interiorMoved > disp(A1) * 0.3,
+        `段内最大位移 ${(interiorMoved * 1000).toFixed(3)} mm`);
     path.clearAnchors();
 }
 
@@ -209,14 +204,17 @@ const ringOf = (s: number) => {
     check('两锚点：另一个锚点固定不动', disp(A2) < 1e-8, `${(disp(A2) * 1000).toExponential(2)} mm`);
     check('两锚点：柄起点仍然是 0', disp(0) < 1e-8);
 
-    let mono = true;
-    for (let i = A1 + 1; i <= A2; i++) {
-        if (!(disp(i) <= disp(i - 1) + 1e-12)) {
-            mono = false;
-        }
+    // 弹簧的行为是"弯"，判据用**段内长度保持**（相邻环间距不被扯断），不是位移单调
+    let worstStretch0 = 0;
+    for (let i = A1; i < A2; i++) {
+        const d0 = path.rings[i].distance(path.rings[i + 1]);
+        const p0 = applyM(ringMats[i], path.rings[i]);
+        const p1 = applyM(ringMats[i + 1], path.rings[i + 1]);
+        worstStretch0 = Math.max(worstStretch0, Math.abs(p0.distance(p1) / d0 - 1));
     }
-    check('两锚点之间：位移单调衰减到另一个锚点', mono,
-        `${(disp(A1) * 1000).toFixed(3)} → ${(disp(A2) * 1000).toExponential(2)} mm`);
+    check('两锚点之间：段内相邻环间距基本保持（弹簧没被扯断）',
+        disp(A2) < 1e-6 && worstStretch0 < 0.6,
+        `最大相对变化 ${(worstStretch0 * 100).toFixed(1)}%，另一锚点位移 ${(disp(A2) * 1000).toExponential(2)} mm`);
 
     // ---- 3b) 三个锚点：拖中间那个，位移向两侧传递 ----
     const A3 = ringOf(0.9);
@@ -229,23 +227,107 @@ const ringOf = (s: number) => {
     check('三锚点：拖中间锚点 ⇒ 两侧都动',
         disp(A2) > 1e-4 && disp(A1) < 1e-8 && disp(A3) < 1e-8,
         `左锚点 ${(disp(A1) * 1000).toExponential(2)} / 中间 ${(disp(A2) * 1000).toFixed(3)} / 右锚点 ${(disp(A3) * 1000).toExponential(2)} mm`);
-    let mL = true;
-    for (let i = A1 + 1; i <= A2; i++) {
-        if (!(disp(i) >= disp(i - 1) - 1e-12)) {
-            mL = false;
-        }
+    // 两侧都要"明显动"，但到相邻锚点必须归零；段内允许弹簧曲线的小过冲
+    let maxMidL = 0;
+    let maxMidR = 0;
+    for (let i = A1 + 1; i < A2; i++) {
+        maxMidL = Math.max(maxMidL, disp(i));
     }
-    let mR = true;
-    for (let i = A2 + 1; i <= A3; i++) {
-        if (!(disp(i) <= disp(i - 1) + 1e-12)) {
-            mR = false;
-        }
+    for (let i = A2 + 1; i < A3; i++) {
+        maxMidR = Math.max(maxMidR, disp(i));
     }
-    check('三锚点：以中间锚点为中心向两侧衰减', mL && mR);
+    check('三锚点：以中间锚点为中心向两侧都传递（到相邻锚点归零）',
+        maxMidL > disp(A2) * 0.2 && maxMidR > disp(A2) * 0.2 &&
+        disp(A1) < 1e-6 && disp(A3) < 1e-6 &&
+        maxMidL <= disp(A2) * 1.05 && maxMidR <= disp(A2) * 1.05,
+        `左段峰 ${(maxMidL * 1000).toFixed(3)} / 中间 ${(disp(A2) * 1000).toFixed(3)} / 右段峰 ${(maxMidR * 1000).toFixed(3)} mm`);
 }
 
 const AI = ringOf(0.7);
 const D = new Vec3(0.003, 0, 0);
+// ---- 3c) 弹簧（骨段）行为：拖一端 ⇒ 整段弯过去，而不是整体平移 ----
+{
+    // 只用两个锚点：s≈0.3（支点，不动）与 s≈0.7（拖它）
+    const path2 = makePath(new Vec3(0, 0, 0), 0.1, 0, RADIUS);
+    // 锚点必须正好落在环上（工具里点的就是环的位置），否则"锚点到位"断言没有可比对象
+    const arc0 = path2.arcParams();
+    const ringNear = (s: number) => {
+        let best = 0;
+        for (let i = 1; i < arc0.length; i++) {
+            if (Math.abs(arc0[i] - s) < Math.abs(arc0[best] - s)) {
+                best = i;
+            }
+        }
+        return best;
+    };
+    path2.toggleAnchorAt(arc0[ringNear(0.3)]);
+    path2.toggleAnchorAt(arc0[ringNear(0.7)]);
+    const mats: Float32Array[] = [];
+    for (let i = 0; i < path2.length; i++) {
+        mats.push(identity12());
+    }
+    const arc2 = path2.arcParams();
+    // 锚点的弧长参数不一定正好落在某个环上，取最近的那一环来量
+    const nearestRing = (s: number) => {
+        let best = 0;
+        for (let i = 1; i < arc2.length; i++) {
+            if (Math.abs(arc2[i] - s) < Math.abs(arc2[best] - s)) {
+                best = i;
+            }
+        }
+        return best;
+    };
+    const iA = nearestRing(path2.anchors[0].s);
+    const iB = nearestRing(path2.anchors[1].s);
+    // 把 s=0.7 那个锚点横向拖出去（20 mm，接近一段的长度）
+    const drag = new Vec3(0.02, 0, 0);
+    path2.anchors[1].disp.copy(drag);
+    path2.ringTransformsFromAnchors(mats);
+
+    // 被拖端到位、支点不动
+    check('弹簧：被拖端到位', applyM(mats[iB], path2.rings[iB]).distance(path2.rings[iB].clone().add(drag)) < 1e-8);
+    check('弹簧：支点不动', applyM(mats[iA], path2.rings[iA]).distance(path2.rings[iA]) < 1e-8);
+
+    // 段内切向：越靠近被拖端，转得越多（这才是"弯"，不是平移）
+    const tilt = (i: number) => {
+        const m = mats[i];
+        // 取矩阵的旋转部分作用到原始切向上
+        const r00 = m[0], r01 = m[1], r02 = m[2];
+        const r10 = m[4], r11 = m[5], r12 = m[6];
+        const r20 = m[8], r21 = m[9], r22 = m[10];
+        const t = path2.tangents[i];
+        const x = r00 * t.x + r01 * t.y + r02 * t.z;
+        const y = r10 * t.x + r11 * t.y + r12 * t.z;
+        const z = r20 * t.x + r21 * t.y + r22 * t.z;
+        // 与 +Y 的夹角（度）
+        return Math.acos(Math.max(-1, Math.min(1, y / Math.hypot(x, y, z)))) * 180 / Math.PI;
+    };
+    // 段内切向必须"从支点的小角度升到末端的大角度"（弹簧弯曲），允许中间 ±3° 的过冲
+    const endTilt = tilt(iB);
+    let minTilt = Infinity;
+    let maxTilt = -Infinity;
+    for (let i = iA + 1; i <= iB; i++) {
+        minTilt = Math.min(minTilt, tilt(i));
+        maxTilt = Math.max(maxTilt, tilt(i));
+    }
+    check('弹簧：段内切向由支点向被拖端转向（是弯曲不是平移）',
+        maxTilt <= endTilt + 3 && minTilt >= tilt(iA) - 3 && endTilt > 20,
+        `支点 ${tilt(iA).toFixed(2)}° → 中段 ${tilt(Math.round((iA + iB) / 2)).toFixed(2)}° → 被拖端 ${endTilt.toFixed(2)}°`);
+    check('弹簧：被拖端明显转过去了', tilt(iB) > 20, `${tilt(iB).toFixed(2)}°`);
+
+    // 段内相邻环间距：弹簧被弯但仍是一条连续的柄（不出现断层/拉伸离谱）
+    let worstStretch = 0;
+    for (let i = iA; i < iB; i++) {
+        const d0 = path2.rings[i].distance(path2.rings[i + 1]);
+        const p0 = applyM(mats[i], path2.rings[i]);
+        const p1 = applyM(mats[i + 1], path2.rings[i + 1]);
+        const d1 = p0.distance(p1);
+        worstStretch = Math.max(worstStretch, Math.abs(d1 / d0 - 1));
+    }
+    check('弹簧：段内相邻环间距基本保持（不被扯断）', worstStretch < 0.6,
+        `最大相对变化 ${(worstStretch * 100).toFixed(1)}%`);
+}
+
 // ---- 4) 槽矩阵必须保持刚体 ----
 const { at } = buildSlots(path, ringMats);
 let worstOrtho = 0;

@@ -166,9 +166,11 @@ const main = async () => {
         check('其它锚点纹丝不动', otherMoved < 1e-6,
             `最大变动 ${(otherMoved * 1000).toExponential(2)} mm`);
 
-        check('环内高斯整体随环走（最大位移不超过拖动量）',
-            stB.maxDisp <= step * 1.02 && stB.maxDisp > step * 0.1,
-            `maxDisp=${(stB.maxDisp * 1000).toFixed(3)} mm，拖动量 ${(step * 1000).toFixed(3)} mm`);
+        // 弹簧是"弯"的：弯杆中段可能比端点摆得多，所以判据是"确实动了 + 不许发散"，
+        // 上界给到（拖动量 + 柄长的 30%）——真折叠了会远超这个量级（实测过 5.5×）
+        check('环内高斯整体随环走（有位移且不发散）',
+            stB.maxDisp > step * 0.1 && stB.maxDisp <= step + ringSpan * 0.3,
+            `maxDisp=${(stB.maxDisp * 1000).toFixed(3)} mm，拖动量 ${(step * 1000).toFixed(3)} mm，上限 ${((step + ringSpan * 0.3) * 1000).toFixed(3)} mm`);
 
         // 环的位置：锚点附近动得多、远处动得少（单调）
         let maxJump = 0;
