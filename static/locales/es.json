@@ -698,14 +698,14 @@
   "panel.floater.tooLarge": "{{n}} gaussianas: una detección automática bloquearía la app unos {{sec}}s, así que está en pausa (los deslizadores siguen respondiendo). Pulsa «Solo seleccionar» o «Quitar flotantes» para calcularla al momento.",
   "popup.exportOutOfMemory": "No hay memoria suficiente para guardar: este modelo necesita unos {{size}} GB. Exporta una selección más pequeña (selecciona primero), recorta el modelo o usa el formato PLY / Splat (escriben directamente en disco).",
   "popup.exportLargeConfirm": "Esta exportación hace asignaciones de memoria grandes de una sola vez: unos {{size}} GB de memoria temporal y alrededor de {{sec}} s. ¿Continuar?",
-  "bend.hint": "Coloca 2+ puntos de control y pulsa Generar: los anillos se reparten según el control Size y solo restringen el movimiento de los gaussianos entre ellos. Los anillos no se arrastran: selecciona uno y pulsa \"Ancla\" (solo las anclas se arrastran).",
+  "bend.hint": "Clic izquierdo a lo largo del tallo para colocar ANCLAS (una tras otra), luego Generar: los anillos se reparten entre anclas vecinas y mueven sus gaussianos de forma rígida (posiciones relativas conservadas). Haz clic en un ancla y arrástrala: los anillos cercanos la siguen y decaen hacia la siguiente.",
   "bend.rings": "Anillos",
   "bend.radius": "Tamaño",
   "bend.build": "Generar",
   "bend.apply": "Aplicar",
   "bend.clear": "Limpiar",
   "bend.load-path": "Cargar ruta",
-  "bend.ready": "Anillos listos: selecciona un anillo y pulsa \"Ancla\"",
+  "bend.ready": "Anillos listos: haz clic en un ancla y arrástrala",
   "bend.no-splat": "Selecciona un modelo primero",
   "bend.nothing-in-radius": "Ningún gaussiano dentro del radio de efecto: auméntalo",
   "bend.too-many-slots": "Esta zona ya tiene transformaciones (o es demasiado grande). Aplícalas o reduce anillos / radio.",
@@ -715,5 +715,7 @@
   "bend.anchor": "Ancla",
   "bend.anchor-selected": "Ancla seleccionada: arrástrala; el efecto decae hacia las anclas vecinas",
   "bend.constraint-ring": "Anillo de restricción: solo las anclas se arrastran (promociona este anillo con Ancla)",
-  "bend.target-mode": "Modo ruta: edita el archivo, o Limpiar y vuelve a dibujar con anclas"
+  "bend.target-mode": "Modo ruta: edita el archivo, o Limpiar y vuelve a dibujar con anclas",
+  "bend.anchor-delete": "Borrar ancla",
+  "bend.too-many-anchors": "Demasiadas anclas (máx. 16): borra alguna primero"
 }

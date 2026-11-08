@@ -698,14 +698,14 @@
   "panel.floater.tooLarge": "{{n}} gaussianas: uma detecção automática travaria o app por cerca de {{sec}}s, então está pausada (os controles continuam respondendo). Clique em «Somente selecionar» ou «Remover flutuantes» para calcular na hora.",
   "popup.exportOutOfMemory": "Memória insuficiente para salvar: este modelo precisa de cerca de {{size}} GB. Exporte uma seleção menor (selecione primeiro), recorte o modelo ou use o formato PLY / Splat (gravam direto no disco).",
   "popup.exportLargeConfirm": "Esta exportação faz grandes alocações de memória pontuais: cerca de {{size}} GB de memória temporária e aproximadamente {{sec}}s. Continuar?",
-  "bend.hint": "Coloque 2+ pontos de controle e clique em Gerar: os anéis são distribuídos conforme o controle Size e apenas restringem o movimento dos gaussianos entre eles. Anéis não são arrastáveis: selecione um e use \"Âncora\" (só âncoras se arrastam).",
+  "bend.hint": "Clique com o botão esquerdo ao longo do caule para posicionar ÂNCORAS (uma após a outra), depois Gerar: os anéis ficam entre âncoras vizinhas e movem seus gaussianos de forma rígida (posições relativas preservadas). Clique numa âncora e arraste: os anéis próximos acompanham e decaem até a próxima âncora.",
   "bend.rings": "Anéis",
   "bend.radius": "Tamanho",
   "bend.build": "Gerar",
   "bend.apply": "Aplicar",
   "bend.clear": "Limpar",
   "bend.load-path": "Carregar caminho",
-  "bend.ready": "Anéis prontos: selecione um anel e use \"Âncora\"",
+  "bend.ready": "Anéis prontos: clique numa âncora e arraste",
   "bend.no-splat": "Selecione um modelo primeiro",
   "bend.nothing-in-radius": "Nenhum gaussiano dentro do raio de efeito: aumente-o",
   "bend.too-many-slots": "Esta área já tem transformações (ou é grande demais). Aplique-as ou reduza anéis / raio.",
@@ -715,5 +715,7 @@
   "bend.anchor": "Âncora",
   "bend.anchor-selected": "Âncora selecionada: arraste; o efeito decai até as âncoras vizinhas",
   "bend.constraint-ring": "Anel de restrição: só âncoras podem ser arrastadas (promova este anel em Âncora)",
-  "bend.target-mode": "Modo caminho: edite o arquivo, ou Limpar e redesenhe com âncoras"
+  "bend.target-mode": "Modo caminho: edite o arquivo, ou Limpar e redesenhe com âncoras",
+  "bend.anchor-delete": "Excluir âncora",
+  "bend.too-many-anchors": "Âncoras demais (máx. 16): exclua algumas primeiro"
 }

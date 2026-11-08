@@ -22,7 +22,7 @@ import { fileURLToPath } from 'url';
 
 import { Vec3 } from 'playcanvas';
 
-import { AXIAL_BINS, BendPath, RADIAL_BINS } from '../../src/splat/bend-core.ts';
+import { BendPath } from '../../src/splat/bend-core.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = join(here, '..', '..');
@@ -75,13 +75,12 @@ const makePath = (origin: Vec3, length = 0.1, ringCount = 24, radius = 0.004) =>
     origin.clone().add(new Vec3(0, length, 0))
 ], ringCount, radius);
 
+// 一环 = 一个刚性矩阵（槽位 = 环号）
 const buildSlots = (path: BendPath, ringMats: Float32Array[]) => {
-    const slots = new Float32Array(path.length * AXIAL_BINS * RADIAL_BINS * 12);
+    const slots = new Float32Array(path.length * 12);
     path.buildMatrices(ringMats, [identity12()], slots);
     return {
-        at: (ring: number, axial: number, radial: number) =>
-            slots.subarray(((ring * AXIAL_BINS + axial) * RADIAL_BINS + radial) * 12,
-                ((ring * AXIAL_BINS + axial) * RADIAL_BINS + radial) * 12 + 12)
+        at: (ring: number) => slots.subarray(ring * 12, ring * 12 + 12)
     };
 };
 
@@ -252,25 +251,36 @@ const { at } = buildSlots(path, ringMats);
 let worstOrtho = 0;
 let worstDet = 1;
 for (let i = 0; i < RN; i++) {
-    for (let a = 0; a < AXIAL_BINS; a++) {
-        for (let r = 0; r < RADIAL_BINS; r++) {
-            const { worst, det } = orthoError(at(i, a, r));
-            worstOrtho = Math.max(worstOrtho, worst);
-            worstDet = Math.min(worstDet, det);
-        }
-    }
+    const { worst, det } = orthoError(at(i));
+    worstOrtho = Math.max(worstOrtho, worst);
+    worstDet = Math.min(worstDet, det);
 }
 check('矩阵旋转部分正交（R·Rᵀ=I）', worstOrtho < 1e-5, `maxErr=${worstOrtho.toExponential(2)}`);
 check('矩阵行列式为 +1（无剪切/镜像）', worstDet > 0.999, `minDet=${worstDet.toFixed(6)}`);
 
-// ---- 5) 径向衰减单调 + 边缘归零 ----
-const target = path.rings[AI].clone().add(D);
-const dCenter = applyM(at(AI, 0, 0), target).distance(target);
-const dMid = applyM(at(AI, 0, Math.floor(RADIAL_BINS / 2)), target).distance(target);
-const dEdge = applyM(at(AI, 0, RADIAL_BINS - 1), target).distance(target);
-check('径向衰减单调（轴线 > 半轴 > 边缘）', dCenter > dMid && dMid > dEdge - 1e-12,
-    `r0=${dCenter.toExponential(2)} rMid=${dMid.toExponential(2)} rEdge=${dEdge.toExponential(2)}`);
-check('边缘位移为 0（不产生收缩环）', dEdge < 1e-9, `rEdge=${dEdge.toExponential(2)}`);
+// ---- 5) 环内刚性：同一个环里的任意点，相对关系严格不变（不会散开/跑出环外）----
+// 这是用户 2026-11-08 报的"高斯跑出环外变成散点"的直接判据。
+{
+    const m = at(AI);
+    // 取环内三个不同的点（含不在轴线上的），两两距离在变换前后必须一致
+    const pts = [
+        path.rings[AI].clone(),
+        path.rings[AI].clone().add(new Vec3(RADIUS * 0.9, 0, 0)),
+        path.rings[AI].clone().add(new Vec3(0, RADIUS * 0.5, RADIUS * 0.7))
+    ];
+    const moved = pts.map(p => applyM(m, p));
+    let maxErr = 0;
+    for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+            const d0 = pts[i].distance(pts[j]);
+            const d1 = moved[i].distance(moved[j]);
+            maxErr = Math.max(maxErr, Math.abs(d1 - d0));
+        }
+    }
+    check('环内刚体：任意两点距离严格不变（不散开）', maxErr < 1e-9,
+        `maxErr=${maxErr.toExponential(2)}`);
+    void D;
+}
 
 // ---- 6) 远离原点：位移仍受拖动量约束 ----
 {
@@ -288,11 +298,7 @@ check('边缘位移为 0（不产生收缩环）', dEdge < 1e-9, `rEdge=${dEdge.
     const { at: farAt } = buildSlots(far, farMats);
     let maxDisp = 0;
     for (let i = 0; i < far.length; i++) {
-        for (let a = 0; a < AXIAL_BINS; a++) {
-            for (let r = 0; r < RADIAL_BINS; r++) {
-                maxDisp = Math.max(maxDisp, applyM(farAt(i, a, r), far.rings[i]).distance(far.rings[i]));
-            }
-        }
+        maxDisp = Math.max(maxDisp, applyM(farAt(i), far.rings[i]).distance(far.rings[i]));
     }
     const bound = 2 * farD.length();
     check('远离原点：位移仍受拖动量约束（不会甩出去）', maxDisp < bound,

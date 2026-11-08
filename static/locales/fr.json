@@ -698,14 +698,14 @@
   "panel.floater.tooLarge": "{{n}} gaussiennes : une détection automatique figerait l'application environ {{sec}} s ; elle est donc en pause (les curseurs restent réactifs). Cliquez sur « Sélectionner seulement » ou « Supprimer les flottants » pour la lancer.",
   "popup.exportOutOfMemory": "Mémoire insuffisante pour enregistrer : ce modèle nécessite environ {{size}} Go. Exportez une sélection plus petite (sélectionnez d'abord), recadrez le modèle, ou utilisez le format PLY / Splat (écriture directe sur le disque).",
   "popup.exportLargeConfirm": "Cet export effectue de grosses allocations de mémoire ponctuelles : environ {{size}} Go de mémoire temporaire et environ {{sec}} s. Continuer ?",
-  "bend.hint": "Posez 2+ points de contrôle puis Générer : les anneaux sont répartis automatiquement selon le curseur Size et ne font que contraindre le déplacement des gaussiens entre eux. Les anneaux ne se déplacent pas : sélectionnez-en un puis \"Ancre\" (seules les ancres se déplacent).",
+  "bend.hint": "Clic gauche le long de la tige pour poser des ANCRES (l une après l autre), puis Générer : les anneaux se placent entre ancres voisines et déplacent leurs gaussiens de façon rigide (positions relatives conservées). Cliquez une ancre puis faites-la glisser — les anneaux proches suivent, en décroissant vers l ancre suivante.",
   "bend.rings": "Anneaux",
   "bend.radius": "Taille",
   "bend.build": "Générer",
   "bend.apply": "Appliquer",
   "bend.clear": "Effacer",
   "bend.load-path": "Charger trajet",
-  "bend.ready": "Anneaux prêts : sélectionnez un anneau puis \"Ancre\"",
+  "bend.ready": "Anneaux prêts : cliquez une ancre puis faites-la glisser",
   "bend.no-splat": "Sélectionnez d abord un modèle",
   "bend.nothing-in-radius": "Aucun gaussien dans le rayon d effet : augmentez-le",
   "bend.too-many-slots": "Cette zone porte déjà des transformations (ou est trop grande). Appliquez-les ou réduisez anneaux / rayon.",
@@ -715,5 +715,7 @@
   "bend.anchor": "Ancre",
   "bend.anchor-selected": "Ancre sélectionnée : faites-la glisser ; l effet décroît vers les ancres voisines",
   "bend.constraint-ring": "Anneau de contrainte : seules les ancres se déplacent (promouvoir cet anneau via Ancre)",
-  "bend.target-mode": "Mode trajet : modifiez le fichier, ou Effacer puis redessiner avec des ancres"
+  "bend.target-mode": "Mode trajet : modifiez le fichier, ou Effacer puis redessiner avec des ancres",
+  "bend.anchor-delete": "Supprimer l ancre",
+  "bend.too-many-anchors": "Trop d ancres (max 16) : supprimez-en d abord"
 }

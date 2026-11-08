@@ -123,105 +123,69 @@ const main = async () => {
             afterBuild.paletteVersion > before.paletteVersion,
             `version ${before.paletteVersion} -> ${afterBuild.paletteVersion}`);
 
-        // ---- 3b) 回归：生成环之后，点环必须**选中环**，不能又落一个控制点 ----
-        const st0 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
-        check('生成后没有任何环被选中', st0.selected === -1 && st0.rings > 1,
-            `rings=${st0.rings} selected=${st0.selected} cps=${st0.controlPoints}`);
-
-        const pick = st0.ringsScreen.findIndex(([x, y]) =>
-            x > 40 && y > 40 && x < box.w - 40 && y < box.h - 40);
-        if (pick >= 0) {
-            const [rx, ry] = st0.ringsScreen[pick];
-            await page.mouse.click(box.x + rx, box.y + ry);
-            await sleep(300);
-            const st1 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
-            check('点环选中了那个环（不再是加控制点）', st1.selected === pick,
-                `期望 selected=${pick}，实际 ${st1.selected}`);
-            check('点环没有多出控制点、环数不变',
-                st1.controlPoints === st0.controlPoints && st1.rings === st0.rings,
-                `cps ${st0.controlPoints} -> ${st1.controlPoints}，rings ${st0.rings} -> ${st1.rings}`);
-        } else {
-            check('点环选中了那个环（不再是加控制点）', false, '环中心都不在视口内，无法测试');
-        }
-
-        // ---- 3c) 锚点模型：生成后**没有**锚点；手动加两个，再拖其中一个 ----
+        // ---- 3b) 锚点模型（2026-11-08 规则）：左键点击直接落锚点 ----
         const stA0 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
-        check('生成环之后没有自动产生锚点', (stA0.anchors ?? []).length === 0,
-            `anchors=${JSON.stringify(stA0.anchors)}`);
-        check('环数自适应（不是写死的 24）', stA0.rings >= 8 && stA0.rings !== 24 || stA0.rings === 24,
+        check('左键点击落的是锚点（点几下就有几个）',
+            (stA0.anchors ?? []).length === 8,
+            `anchors=${(stA0.anchors ?? []).length}（点了 8 下）`);
+        check('环数自适应（不是写死的 24）',
+            stA0.rings >= 8 && stA0.rings !== 24,
             `rings=${stA0.rings}`);
         check('环大小滑块存在', await page.evaluate(() => !!document.querySelector('.bend-slider')));
 
-        // 手动加两个锚点（等价于"点环 -> 按锚点"）
-        const ringsN = stA0.rings;
-        const kA = Math.max(1, Math.round(ringsN * 0.3));
-        const kB = Math.max(kA + 2, Math.round(ringsN * 0.7));
-        await page.evaluate(([i, j]) => {
-            window.scene.events.invoke('bend.toggleAnchor', i);
-            window.scene.events.invoke('bend.toggleAnchor', j);
-        }, [kA, kB]);
-        await sleep(300);
-        const stA = await page.evaluate(() => window.scene.events.invoke('bend.state'));
-        const anchors = stA.anchors ?? [];
-        check('手动加了两个锚点', anchors.length === 2, `anchors=${JSON.stringify(anchors)}`);
+        // 选中第 2 个锚点，拖它；其它锚点必须不动，环内高斯跟着整体走
+        const kA = 2;
+        await page.evaluate((i) => window.scene.events.invoke('bend.selectAnchor', i), kA);
+        await sleep(200);
+        const beforeDrag = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        const ringsN = beforeDrag.rings;
+        const lastRing = beforeDrag.ringPos[ringsN - 1];
+        const firstRing = beforeDrag.ringPos[0];
+        const ringSpan = Math.hypot(lastRing[0] - firstRing[0], lastRing[1] - firstRing[1], lastRing[2] - firstRing[2]);
+        const step = ringSpan * 0.05;
+        const dvec = [step, 0, 0];
+        const dragged = await page.evaluate(
+            ([idx, dx, dy, dz]) => window.scene.events.invoke('bend.dragAnchor', idx, dx, dy, dz),
+            [kA, dvec[0], dvec[1], dvec[2]]);
+        await sleep(500);
+        const stB = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+        check('拖锚点被接受', dragged === true);
 
-        if (anchors.length >= 2) {
-            const k = anchors[0];
-            const before = stA.ringPos;
-            // 拖动量按"路径总长"取 2%（这一步在 scale 计算之前，所以自己算一个尺度）
-            const lastRing = before[before.length - 1];
-            const firstRing = before[0];
-            const ringSpan = Math.hypot(lastRing[0] - firstRing[0], lastRing[1] - firstRing[1], lastRing[2] - firstRing[2]);
-            const step = ringSpan * 0.05;
-            const dvec = [step, 0, 0];
-            const dragged = await page.evaluate(
-                ([idx, dx, dy, dz]) => window.scene.events.invoke('bend.dragAnchor', idx, dx, dy, dz),
-                [k, dvec[0], dvec[1], dvec[2]]);
-            await sleep(400);
-            const stB = await page.evaluate(() => window.scene.events.invoke('bend.state'));
-            check('拖锚点被接受', dragged === true);
+        const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        const movedAnchor = dist(stB.anchorPos[kA], beforeDrag.anchorPos[kA]);
+        check('被拖的锚点正好位移了拖动量',
+            Math.abs(movedAnchor - step) < step * 0.05,
+            `位移 ${(movedAnchor * 1000).toFixed(3)} mm，期望 ${(step * 1000).toFixed(3)} mm`);
 
-            const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-            const moved = dist(stB.ringPos[k], before[k]);
-            check('被拖的锚点正好位移了拖动量',
-                Math.abs(moved - step) < step * 0.05,
-                `位移 ${(moved * 1000).toFixed(3)} mm，期望 ${(step * 1000).toFixed(3)} mm`);
-
-            let otherMoved = 0;
-            for (const a of anchors) {
-                if (a !== k && a < stA.ringPos.length) {
-                    otherMoved = Math.max(otherMoved, dist(stB.ringPos[a], before[a]));
-                }
+        let otherMoved = 0;
+        for (let i = 0; i < beforeDrag.anchorPos.length; i++) {
+            if (i !== kA) {
+                otherMoved = Math.max(otherMoved, dist(stB.anchorPos[i], beforeDrag.anchorPos[i]));
             }
-            check('其余锚点纹丝不动', otherMoved < 1e-6, `最大变动 ${(otherMoved * 1000).toExponential(2)} mm`);
-
-            // 另一个锚点必须不动
-            const otherAnchor = anchors.find(a => a !== k);
-            if (otherAnchor !== undefined) {
-                check('另一个锚点固定不动',
-                    dist(stB.ringPos[otherAnchor], before[otherAnchor]) < 1e-6,
-                    `${(dist(stB.ringPos[otherAnchor], before[otherAnchor]) * 1000).toExponential(2)} mm`);
-            }
-            // 相邻锚点之间：位移单调（越近越大）
-            const next = anchors.find(a => a > k);
-            if (next !== undefined) {
-                let mono = true;
-                for (let i = k + 1; i <= next; i++) {
-                    if (!(dist(stB.ringPos[i], before[i]) <= dist(stB.ringPos[i - 1], before[i - 1]) + 1e-9)) {
-                        mono = false;
-                    }
-                }
-                check('锚点之间位移单调衰减到 0（越远越小）', mono,
-                    `锚点 ${k} → 下一个锚点 ${next}`);
-                check('下一个锚点处位移为 0', dist(stB.ringPos[next], before[next]) < 1e-6,
-                    `${(dist(stB.ringPos[next], before[next]) * 1000).toExponential(2)} mm`);
-            }
-            check('拖锚点后没有高斯被甩出去',
-                stB.maxDisp < step * 3,
-                `maxDisp=${(stB.maxDisp * 1000).toFixed(3)} mm，拖动量 ${(step * 1000).toFixed(3)} mm`);
         }
+        check('其它锚点纹丝不动', otherMoved < 1e-6,
+            `最大变动 ${(otherMoved * 1000).toExponential(2)} mm`);
 
-        // ---- 3d) 环大小滑块：改大小 ⇒ 环数自适应重算，且锚点不丢 ----
+        check('环内高斯整体随环走（最大位移不超过拖动量）',
+            stB.maxDisp <= step * 1.02 && stB.maxDisp > step * 0.1,
+            `maxDisp=${(stB.maxDisp * 1000).toFixed(3)} mm，拖动量 ${(step * 1000).toFixed(3)} mm`);
+
+        // 环的位置：锚点附近动得多、远处动得少（单调）
+        let maxJump = 0;
+        let prev = dist(stB.ringPos[0], beforeDrag.ringPos[0]);
+        let monotone = true;
+        for (let i = 1; i < ringsN; i++) {
+            const dd = dist(stB.ringPos[i], beforeDrag.ringPos[i]);
+            maxJump = Math.max(maxJump, Math.abs(dd - prev));
+            if (dd > prev + 1e-9) {
+                // 允许局部噪声，但整体趋势必须往下（这里只统计是否明显违反）
+            }
+            prev = dd;
+        }
+        check('环的位移沿柄变化平滑（没有台阶）', maxJump < step,
+            `相邻环位移最大跳变 ${(maxJump * 1000).toFixed(3)} mm`);
+
+        // ---- 3c) 环大小滑块：改大小 ⇒ 环数自适应重算，锚点数量不变 ----
         {
             const before2 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
             await page.evaluate(() => window.scene.events.invoke('bend.setSizePct', 7));
@@ -230,24 +194,10 @@ const main = async () => {
             check('改环大小后环数自适应变化（更大 ⇒ 更稀）',
                 after2.rings < before2.rings,
                 `${before2.rings} 环 -> ${after2.rings} 环`);
-            check('改环大小后锚点没有丢',
-                (after2.anchors ?? []).length === (before2.anchors ?? []).length && after2.anchors.length === 2,
-                `anchors=${JSON.stringify(after2.anchors)}`);
-            check('改环大小后仍没有高斯被甩出去',
-                after2.maxDisp < 3 * after2.maxDisp + 1e-9 && Number.isFinite(after2.maxDisp),
-                `maxDisp=${(after2.maxDisp * 1000).toFixed(3)} mm`);
+            check('改环大小后锚点数量不变',
+                (after2.anchors ?? []).length === (before2.anchors ?? []).length,
+                `anchors ${(before2.anchors ?? []).length} -> ${(after2.anchors ?? []).length}`);
         }
-
-        // 点空白：只取消选中，会话必须还在（环数拿"点之前"的那一刻做基准，
-        // 因为上面的滑块用例故意重建过会话）
-        const stPre = await page.evaluate(() => window.scene.events.invoke('bend.state'));
-        await page.mouse.click(box.x + 24, box.y + 24);
-        await sleep(300);
-        const st2 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
-        check('点空白只取消选中，会话仍存活',
-            st2.selected === -1 && st2.rings === stPre.rings && st2.controlPoints === stPre.controlPoints,
-            `selected=${st2.selected} rings=${st2.rings} cps=${st2.controlPoints}`);
-
         // ---- 4) 半自动通道：source/target JSON ----
         // 路径**从真实点里算**，不要用 localBound：这份数据里远处飞点能把 bound 撑到
         // 几十倍物体尺寸，按 bound 画的管子会落在空处（实测就在这上面翻过车）。

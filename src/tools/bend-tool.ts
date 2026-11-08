@@ -28,19 +28,19 @@ import { BendPaletteOp, MultiOp, SelectOp } from '../core/edit-ops';
 import { Events } from '../core/events';
 import { Scene } from '../scene/scene';
 import { ToolOverlay, OverlayWriter } from '../scene/tool-overlay';
-import { AXIAL_BINS, BendAffect, BendPath, RADIAL_BINS, identity, transformPoint } from '../splat/bend-core';
+import { BendAffect, BendPath, identity, transformPoint } from '../splat/bend-core';
 import { Splat } from '../splat/splat';
 import { State } from '../splat/splat-state';
 import { i18n } from '../ui/localization';
 
 // 最多几个控制点（再多对细柄没意义，环数才是分辨率来源）
-const MAX_CONTROL_POINTS = 12;
+const MAX_ANCHORS = 16;
 
 // 指针位移小于这个像素数仍算点击
 const CLICK_TOLERANCE = 4;
 
-// 点选已有环的屏幕容差（像素）
-const RING_PICK_PX = 14;
+// 点选锚点的屏幕容差（像素）；锚点标记画得比环小，给 18 px 好点
+const ANCHOR_PICK_PX = 18;
 
 // 拾取表面点时，中心投影落在光标多少像素内的候选
 const PICK_RADIUS = 8;
@@ -52,8 +52,6 @@ const RING_SEGMENTS = 16;
 // 一个调色板旧槽最多允许拆成几种（超过就要求用户先处理已有变换）
 const MAX_OLD_SLOTS = 4;
 
-// 每环槽数 = 轴向档 × 径向档
-const SLOTS_PER_RING = AXIAL_BINS * RADIAL_BINS;
 
 const mat = new Mat4();
 const mat4 = new Mat4();
@@ -163,7 +161,7 @@ class BendTool {
         const clearButton = new Button({ class: ['select-toolbar-button', 'bend-clear'], enabled: false });
         i18n.bindText(clearButton, 'bend.clear');
         const anchorButton = new Button({ class: ['select-toolbar-button', 'bend-anchor'], enabled: false });
-        i18n.bindText(anchorButton, 'bend.anchor');
+        i18n.bindText(anchorButton, 'bend.anchor-delete');
         const loadButton = new Button({ class: ['select-toolbar-button', 'bend-load'] });
         i18n.bindText(loadButton, 'bend.load-path');
 
@@ -207,7 +205,7 @@ class BendTool {
         gizmo.on('transform:move', () => {
             // gizmo 在世界空间里；换成 splat 局部空间（= splatData 的数据空间）后推给会话
             const session = current;
-            if (!session || selectedRing < 0) {
+            if (!session || selectedAnchor < 0) {
                 return;
             }
             mat.invert(session.splat.worldTransform);
@@ -219,13 +217,13 @@ class BendTool {
                 setStatus('bend.target-mode');
                 return;
             }
-            const anchor = session.path.ringAnchor(selectedRing);
+            const anchor = session.path.anchors[selectedAnchor];
             if (!anchor) {
-                setStatus('bend.constraint-ring');
                 return;
             }
-            // 位移 = 拖到的位置 − 该环原始位置；由位移沿弧长插出整条变形中心线
-            anchor.disp.sub2(v, session.path.rings[selectedRing]);
+            // 位移 = 拖到的位置 − 该锚点原始位置；由位移沿弧长插出整条变形中心线，
+            // 环随中心线走，环内高斯整体刚性随环移动（不会散开）
+            anchor.disp.sub2(v, anchor.p);
             session.path.ringTransformsFromAnchors(session.ringMats);
             session.dirty = true;
             updateLive();
@@ -239,7 +237,8 @@ class BendTool {
         let active = false;
         let splat: Splat = null;
         let controlPoints: Vec3[] = [];
-        let selectedRing = -1;
+        // 当前选中的锚点（索引进 controlPoints / path.anchors）
+        let selectedAnchor = -1;
         let current: BendSession = null;
         // 半自动通道读进来的目标折线（画出来给用户看）
         let targetPath: Vec3[] = [];
@@ -276,11 +275,8 @@ class BendTool {
             buildButton.enabled = !!splat && controlPoints.length >= 2;
             applyButton.enabled = !!current && current.dirty && !current.committed;
             clearButton.enabled = !!splat && (controlPoints.length > 0 || !!current);
-            // 「锚点」按钮：把选中的那一环升级/降级成锚点（首尾两环恒为锚点）
-            anchorButton.enabled = !!current && selectedRing > 0 && selectedRing < (current.path.length - 1);
-            if (anchorButton.dom) {
-                anchorButton.class[current && selectedRing >= 0 && current.path.ringAnchor(selectedRing) ? 'add' : 'remove']('active');
-            }
+            // 「删锚点」按钮：删掉当前选中的锚点（点了才会重建环）
+            anchorButton.enabled = !!current && selectedAnchor >= 1 && selectedAnchor < controlPoints.length - 1;
         };
 
         // 环当前（弯曲后）的局部坐标
@@ -329,22 +325,10 @@ class BendTool {
             return out;
         };
 
-        // 锚点方框第 s 个角（世界坐标）：绕环的局部正交基取 45°/135°/225°/315°
-        const ringBoxPoint = (session: BendSession, i: number, s: number, halfDiag: number, out: Vec3) => {
-            const tan = session.path.tangents[i] ?? new Vec3(0, 1, 0);
-            if (Math.abs(tan.x) < 0.9) {
-                right.set(1, 0, 0);
-            } else {
-                right.set(0, 1, 0);
-            }
-            right.cross(tan, right).normalize();
-            upv.cross(tan, right).normalize();
-            const ang = Math.PI * 0.25 + (s / 4) * Math.PI * 2;
-            out.copy(session.path.rings[i])
-            .addScaled(right, Math.cos(ang) * halfDiag)
-            .addScaled(upv, Math.sin(ang) * halfDiag);
-            const m = session.ringMats[i] ?? identity();
-            transformPoint(m, out, out);
+        // 锚点当前（拖动之后）的世界坐标：p + disp
+        const anchorWorld = (session: BendSession, i: number, out: Vec3) => {
+            const a = session.path.anchors[i];
+            out.copy(a.p).add(a.disp);
             session.splat.worldTransform.transformPoint(out, out);
             return out;
         };
@@ -352,10 +336,10 @@ class BendTool {
         const refreshGizmo = () => {
             gizmo.detach();
             // 只有**锚点**才出现 gizmo：锚点之间的环是约束环，只负责分权重，不能单独拖
-            if (!active || !current || selectedRing < 0 || !current.path.ringAnchor(selectedRing)) {
+            if (!active || !current || selectedAnchor < 0 || selectedAnchor >= current.path.anchors.length) {
                 return;
             }
-            ringWorld(current, selectedRing, v);
+            anchorWorld(current, selectedAnchor, v);
             gizmoEntity.setLocalPosition(v);
             gizmo.attach(gizmoEntity);
         };
@@ -447,7 +431,7 @@ class BendTool {
         const cancelSession = () => {
             const session = current;
             current = null;
-            selectedRing = -1;
+            selectedAnchor = -1;
             targetPath = [];
             refreshGizmo();
             if (!session || session.committed) {
@@ -485,10 +469,10 @@ class BendTool {
             }
             cancelSession();
 
-            // 环数传 0 = 自适应（按半径与路径长度算）；锚点一律**不自动创建**，
-            // 生成后全是"约束环"，锚点要用户手动加（点环 -> 按「锚点」）
+            // 环数传 0 = 自适应（按半径与路径长度算）；
+            // 锚点 = 用户点的那些控制点（折线本身），环铺在相邻锚点之间
             const path = new BendPath(points, 0, radius);
-            path.clearAnchors();
+            path.initAnchorsFromPoints();
             const { splatData } = splat;
             const px = splatData.getProp('x') as Float32Array;
             const py = splatData.getProp('y') as Float32Array;
@@ -501,7 +485,8 @@ class BendTool {
             }
 
             const rings = path.length;
-            const stride = rings * SLOTS_PER_RING;
+            // 一环一个矩阵：每根旧槽占 环数 个槽位
+            const stride = rings;
 
             // 受影响的旧调色板索引（一般只有 0）；>MAX_OLD_SLOTS 时无法在 65535 个槽里
             // 同时表达"旧变换 × 新形变"，让用户先处理
@@ -533,7 +518,8 @@ class BendTool {
                 const prev = indices[row];
                 const slot = oldSlotMap.get(prev);
                 // 槽布局 = 旧槽 × 环 × 轴向档 × 径向档
-                const local = (affect.ring[i] * AXIAL_BINS + affect.axial[i]) * RADIAL_BINS + affect.radial[i];
+                // 归属到最近的那一环（一环一个刚性变换，环内相对位置不变）
+                const local = affect.ring[i];
                 prevIdx[i] = prev;
                 nextIdx[i] = base + slot * stride + local;
                 indices[row] = nextIdx[i];
@@ -575,7 +561,7 @@ class BendTool {
             };
 
             path.snapAnchorsToRings();
-            selectedRing = -1;
+            selectedAnchor = -1;
             updateButtons();
             refreshGizmo();
             scene.forceRender = true;
@@ -593,19 +579,18 @@ class BendTool {
             if (!session || session.committed || controlPoints.length < 2) {
                 return;
             }
-            const keep = session.targetMode ?
-                null :
-                session.path.anchors.map(a => ({ s: a.s, disp: a.disp.clone() }));
+            const keep = session.targetMode ? null : session.path.anchors.map(a => a.disp.clone());
             const radius = radiusPctToAbs(radiusSlider.value, controlPoints);
             const err = buildSession(controlPoints, 0, radius);
             if (err) {
                 setStatus(err);
                 return;
             }
-            if (keep && keep.length > 0) {
-                current.path.anchors = keep;
-                // 环数变了，锚点要吸附回最近的环，否则找不到它
-                current.path.snapAnchorsToRings();
+            if (keep) {
+                const anchors = current.path.anchors;
+                for (let i = 0; i < Math.min(keep.length, anchors.length); i++) {
+                    anchors[i].disp.copy(keep[i]);
+                }
                 current.path.ringTransformsFromAnchors(current.ringMats);
                 current.dirty = session.dirty;
                 updateLive();
@@ -642,7 +627,7 @@ class BendTool {
 
             session.committed = true;
             current = null;
-            selectedRing = -1;
+            selectedAnchor = -1;
             controlPoints = [];
             targetPath = [];
             refreshGizmo();
@@ -731,11 +716,18 @@ class BendTool {
         });
         anchorButton.on('click', () => {
             const session = current;
-            if (!session || selectedRing <= 0 || selectedRing >= session.path.length - 1) {
+            if (!session || selectedAnchor <= 0 || selectedAnchor >= session.path.length - 1) {
                 return;
             }
-            const isAnchor = session.path.toggleAnchorAt(session.path.arcParams()[selectedRing]);
-            setStatus(isAnchor ? 'bend.anchor-selected' : 'bend.constraint-ring');
+            // 删掉选中的锚点（首尾两个不允许删，否则折线端点变了）
+            const idx = selectedAnchor;
+            if (idx <= 0 || idx >= controlPoints.length - 1) {
+                return;
+            }
+            controlPoints.splice(idx, 1);
+            selectedAnchor = -1;
+            rebuildKeepingAnchors();
+            setReadyStatus();
             updateButtons();
             refreshGizmo();
             scene.forceRender = true;
@@ -780,10 +772,46 @@ class BendTool {
                 }
             }
 
-            // 控制点
-            for (const p of controlPoints) {
-                splat.worldTransform.transformPoint(p, a);
-                writer.dot(a);
+            // 锚点：当前位置（p + 位移）画成"方框 + 中心点"；没选中的也画，方便看整条折线
+            const sess = current;
+            if (sess) {
+                const nA = sess.path.anchors.length;
+                for (let i = 0; i < nA; i++) {
+                    anchorWorld(sess, i, a);
+                    // 方框：用屏幕固定尺寸做不到（这里是世界空间），按环半径缩放
+                    const rr = Math.max(sess.path.radius * 1.5, 1e-6) * (i === selectedAnchor ? 1.35 : 1.0);
+                    const cam = scene.camera.mainCamera;
+                    cam.getWorldTransform().getX(right);
+                    cam.getWorldTransform().getY(upv);
+                    const corners = [
+                        [1, 1], [-1, 1], [-1, -1], [1, -1]
+                    ];
+                    for (let k = 0; k < 4; k++) {
+                        const p0 = corners[k];
+                        const p1 = corners[(k + 1) % 4];
+                        w.copy(a)
+                        .addScaled(right, p0[0] * rr)
+                        .addScaled(upv, p0[1] * rr);
+                        const q0 = w.clone();
+                        w.copy(a)
+                        .addScaled(right, p1[0] * rr)
+                        .addScaled(upv, p1[1] * rr);
+                        writer.segment(q0, w);
+                    }
+                    writer.dot(a);
+                }
+                // 锚点之间的折线（= 这条柄的骨架）
+                for (let i = 1; i < nA; i++) {
+                    anchorWorld(sess, i - 1, a);
+                    anchorWorld(sess, i, b);
+                    writer.segment(a, b);
+                }
+            } else {
+                // 还没生成：只画点出来的位置
+                for (const p of controlPoints) {
+                    splat.worldTransform.transformPoint(p, a);
+                    writer.dot(a);
+                }
             }
 
             const session = current;
@@ -808,15 +836,8 @@ class BendTool {
                     writer.segment(p0, w);
                 }
 
-                // 锚点：额外套一个方框（可拖），和约束环的圆圈区分开
-                if (session.path.ringAnchor(i)) {
-                    const boxR = ringCircleRadius(session, i) * 1.35;
-                    for (let s = 0; s < 4; s++) {
-                        ringBoxPoint(session, i, s, boxR, w);
-                        const q0 = w.clone();
-                        ringBoxPoint(session, i, (s + 1) % 4, boxR, w);
-                        writer.segment(q0, w);
-                    }
+                // 每 5 环一个点，方便看清走向
+                if (i % 5 === 0) {
                     writer.dot(a);
                 }
             }
@@ -842,12 +863,10 @@ class BendTool {
             }
         };
 
-        // 屏幕点选：命中的是**画出来的那个圆圈**（圆周折线 + 圆心），不是只有圆心。
-        // 只量圆心是第一次实现的做法：用户点在圈线上（圈半径动辄几十像素）永远命中不到，
-        // 于是"点了环却又落了一个控制点"。
-        const pickRing = (px: number, py: number): number => {
+        // 屏幕点选锚点：量到"锚点标记（方框中心）"的屏幕距离
+        const pickAnchor = (px: number, py: number): number => {
             const session = current;
-            if (!session) {
+            if (!session || session.path.anchors.length === 0) {
                 return -1;
             }
             const cam = scene.camera;
@@ -857,54 +876,15 @@ class BendTool {
             const ch = canvasContainer.dom.clientHeight;
             const sp = new Vec3();
             const tmp = new Vec3();
-
-            const project = (p: Vec3) => {
-                if (tmp.sub2(p, cameraPos).dot(cameraFwd) <= 0) {
-                    return false;
-                }
-                cam.worldToScreen(p, sp);
-                sp.x *= cw;
-                sp.y *= ch;
-                return Number.isFinite(sp.x) && Number.isFinite(sp.y);
-            };
-
-            const sx = new Array<number>(RING_SEGMENTS);
-            const sy = new Array<number>(RING_SEGMENTS);
             let best = -1;
-            let bestD = RING_PICK_PX;
-
-            for (let i = 0; i < session.path.length; i++) {
-                ringWorld(session, i, v);
-                if (!project(v)) {
+            let bestD = ANCHOR_PICK_PX;
+            for (let i = 0; i < session.path.anchors.length; i++) {
+                anchorWorld(session, i, v);
+                if (tmp.sub2(v, cameraPos).dot(cameraFwd) <= 0) {
                     continue;
                 }
-                const cx = sp.x;
-                const cy = sp.y;
-                // 点圆心也算命中
-                let d = Math.hypot(cx - px, cy - py);
-
-                let ok = 0;
-                for (let s = 0; s < RING_SEGMENTS; s++) {
-                    ringCirclePoint(session, i, s, w);
-                    if (project(w)) {
-                        sx[s] = sp.x;
-                        sy[s] = sp.y;
-                        ok++;
-                    } else {
-                        sx[s] = NaN;
-                        sy[s] = NaN;
-                    }
-                }
-                if (ok >= 3) {
-                    for (let s = 0; s < RING_SEGMENTS; s++) {
-                        const j = (s + 1) % RING_SEGMENTS;
-                        if (!Number.isFinite(sx[s]) || !Number.isFinite(sx[j])) {
-                            continue;
-                        }
-                        d = Math.min(d, segDist2d(px, py, sx[s], sy[s], sx[j], sy[j]));
-                    }
-                }
-
+                cam.worldToScreen(v, sp);
+                const d = Math.hypot(sp.x * cw - px, sp.y * ch - py);
                 if (d < bestD) {
                     bestD = d;
                     best = i;
@@ -913,51 +893,46 @@ class BendTool {
             return best;
         };
 
+        /**
+         * 左键点击的两种含义（用户定的规则）：
+         *   1. 点在**已有锚点**上 → 选中它，此时可以拖（gizmo 出现）；
+         *   2. 点在别处 → 在那个表面位置**加一个新锚点**（会话已存在就立刻重铺环）。
+         * 锚点就是折线本身：沿柄从一端往另一端点一串，点完按「生成」。
+         */
         const pointerup = (e: PointerEvent) => {
             if (!splat || !clicked || !isPrimary(e)) {
                 return;
             }
             clicked = false;
 
-            const session = current;
-            if (session) {
-                // 点中环 => 选中它（gizmo 出现）
-                const hit = pickRing(clickX, clickY);
-                if (hit >= 0) {
-                    selectedRing = hit;
-                    setStatus(current.path.ringAnchor(hit) ? 'bend.anchor-selected' : 'bend.constraint-ring');
-                    updateButtons();
-                    refreshGizmo();
-                    scene.forceRender = true;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    return;
-                }
-
-                // 没点中环：默认只是取消选中，**绝不能**顺手落一个控制点把会话取消掉
-                // （要加控制点请按住 Alt / Shift，或先「清空」）
-                if (!e.altKey && !e.shiftKey) {
-                    if (selectedRing >= 0) {
-                        selectedRing = -1;
-                        refreshGizmo();
-                    }
-                    scene.forceRender = true;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    return;
-                }
+            // 1) 点锚点 => 选中
+            const hit = pickAnchor(clickX, clickY);
+            if (hit >= 0) {
+                selectedAnchor = hit;
+                setStatus('bend.anchor-selected');
+                updateButtons();
+                refreshGizmo();
+                scene.forceRender = true;
+                e.preventDefault();
+                e.stopPropagation();
+                return;
             }
 
-            // 放控制点（无会话时；或按住 Alt/Shift 追加）
-            if (controlPoints.length >= MAX_CONTROL_POINTS) {
+            // 2) 点别处 => 加锚点
+            if (controlPoints.length >= MAX_ANCHORS) {
+                setStatus('bend.too-many-anchors');
                 return;
             }
             if (pickSurfacePoint(clickX, clickY, v)) {
-                if (session) {
-                    cancelSession();
-                }
                 controlPoints.push(v.clone());
+                selectedAnchor = controlPoints.length - 1;
+                // 已经有会话：把环按新锚点重铺（保留其他锚点的位移）
+                if (current && !current.committed) {
+                    rebuildKeepingAnchors();
+                }
+                // 位移为 0，先在原位置显示，用户再拖它
                 updateButtons();
+                refreshGizmo();
                 scene.forceRender = true;
                 e.preventDefault();
                 e.stopPropagation();
@@ -1034,21 +1009,21 @@ class BendTool {
                 hasSplat: !!splat,
                 controlPoints: controlPoints.length,
                 rings: current ? current.path.length : 0,
-                anchors: (() => {
-                    if (!current) {
-                        return [];
-                    }
-                    const arc = current.path.arcParams();
-                    const out: number[] = [];
-                    for (let i = 0; i < current.path.length; i++) {
-                        if (current.path.ringAnchor(i, arc)) {
-                            out.push(i);
+                // 锚点序号（锚点 = 控制点，索引进 controlPoints）
+                anchors: current ? current.path.anchors.map((_a, i) => i) : [],
+                anchorPos: (() => {
+                    const out: number[][] = [];
+                    if (current) {
+                        for (let i = 0; i < current.path.anchors.length; i++) {
+                            // anchorWorld 已经把 p+disp 变换到世界坐标了
+                            anchorWorld(current, i, v);
+                            out.push([v.x, v.y, v.z]);
                         }
                     }
                     return out;
                 })(),
                 ringPos,
-                selected: selectedRing,
+                selected: selectedAnchor,
                 dirty: current ? current.dirty : false,
                 maxDisp,
                 ringsScreen
@@ -1060,7 +1035,7 @@ class BendTool {
          * 只在 `docs/verify/verify-bend.cjs` 里用，走的和 gizmo transform:move 完全同一条路。
          */
         events.function('bend.dragAnchor', (index: number, dx: number, dy: number, dz: number) => {
-            const anchor = current?.path.ringAnchor(index);
+            const anchor = current?.path.anchors[index];
             if (!anchor) {
                 return false;
             }
@@ -1077,16 +1052,16 @@ class BendTool {
             return displayRadiusPct;
         });
 
-        // 验收用：把第 i 环设成/取消锚点（等价于选中它再按「锚点」）
-        events.function('bend.toggleAnchor', (index: number) => {
-            if (!current || index < 0 || index >= current.path.length) {
+        // 验收用：手动选中某个锚点（等价于左键点它）
+        events.function('bend.selectAnchor', (index: number) => {
+            if (!current || index < 0 || index >= current.path.anchors.length) {
                 return false;
             }
-            const on = current.path.toggleAnchorAt(current.path.arcParams()[index]);
+            selectedAnchor = index;
             updateButtons();
             refreshGizmo();
             scene.forceRender = true;
-            return on;
+            return true;
         });
 
         events.on('selection.changed', (selection: Splat) => {
@@ -1102,7 +1077,7 @@ class BendTool {
             controlPoints = [];
             targetPath = [];
             current = null;
-            selectedRing = -1;
+            selectedAnchor = -1;
             updateButtons();
             refreshGizmo();
 
@@ -1124,7 +1099,7 @@ class BendTool {
             cancelSession();
             controlPoints = [];
             targetPath = [];
-            selectedRing = -1;
+            selectedAnchor = -1;
             refreshGizmo();
             updateButtons();
 

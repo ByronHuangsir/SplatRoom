@@ -11,20 +11,17 @@
  * 也就是 3x4 仿射矩阵按**行**写。着色器里 `t[0..2]` 是这三行的转置，再把 `transpose(t)`
  * 乘进 model 矩阵 —— 位置和椭球朝向会一起被变换，导出时 `splat-serialize.ts` 也用同一套。
  *
- * 为什么"每槽一个矩阵"能表达连续弯曲：
- *   轴向上，第 i 环与第 i+1 环之间用 `AXIAL_BINS` 档线性插值；径向上，从轴线到影响半径用
- *   `RADIAL_BINS` 档向单位矩阵衰减（衰减时**只缩位移、旋转往单位四元数 slerp**，
- *   而不是把矩阵线性加权 —— 后者会让边缘的高斯整体缩小，出现"收缩环"）。
- *   这样"每槽一个矩阵"就足以近似 LBS/DQS 的连续形变，完全不用改 shader。
+ * 槽位模型（2026-11-08 定稿）：**一环 = 一个刚性变换**。
+ *   环内所有高斯共用同一个矩阵 ⇒ 相对位置严格不变、绝不会跑出环外。
+ *   环与环之间的差异由"环够密"来消化（环距 = 影响半径 × 0.75，自适应）。
+ *   （早期版本做过"轴向 8 档 × 径向 8 档"的加权：环内每点位移不同，环会被拉开、
+ *     高斯散成点，正是用户报的那个现象。）
  *
  * 单位：全部是 splat 的**数据空间**（`splatData` 的 x/y/z，未乘 entity/palette 变换）。
  */
 
 import { Quat, Vec3 } from 'playcanvas';
 
-// 轴向、径向各分多少档（槽数 = 环数 × AXIAL_BINS × RADIAL_BINS）
-const AXIAL_BINS = 8;
-const RADIAL_BINS = 8;
 
 // 每环最多用多少个子段做距离查询：环是等距采样的，段数 = 环数 - 1
 const MIN_RING_SPACING_EPS = 1e-9;
@@ -56,22 +53,6 @@ const mulAffine = (a: Float32Array, b: Float32Array, out: Float32Array) => {
         out[r * 4 + 2] = a0 * b[2] + a1 * b[6] + a2 * b[10];
         out[r * 4 + 3] = a0 * b[3] + a1 * b[7] + a2 * b[11] + a3;
     }
-    return out;
-};
-
-// 刚体仿射的逆（[R|t] -> [R^T | -R^T t]）。旋转部分必须正交，所以直接转置即可，
-// 比通用 4x4 求逆稳且便宜。
-const invertRigid = (m: Float32Array, out: Float32Array) => {
-    const r00 = m[0], r01 = m[1], r02 = m[2];
-    const r10 = m[4], r11 = m[5], r12 = m[6];
-    const r20 = m[8], r21 = m[9], r22 = m[10];
-    const tx = m[3], ty = m[7], tz = m[11];
-    out[0] = r00; out[1] = r10; out[2] = r20;
-    out[4] = r01; out[5] = r11; out[6] = r21;
-    out[8] = r02; out[9] = r12; out[10] = r22;
-    out[3] = -(r00 * tx + r10 * ty + r20 * tz);
-    out[7] = -(r01 * tx + r11 * ty + r21 * tz);
-    out[11] = -(r02 * tx + r12 * ty + r22 * tz);
     return out;
 };
 
@@ -146,101 +127,6 @@ const toAffine = (q: Quat, t: Vec3, out: Float32Array) => {
     return out;
 };
 
-/**
- * 刚体变换的**分数次幂** M^f（螺旋插值），用于径向衰减。
- *
- * 为什么不能简单地"往单位阵插值"：
- *   - `(1-f)·I + f·M` 的旋转部分在 f=0.5、转角 90° 时尺度只有 cos45° ≈ 0.707 ⇒
- *     影响半径中段的高斯整体缩小 30%，画面上出现一圈"收缩环"；
- *   - 把旋转 slerp 回单位四元数、平移按 f 缩放也不对：旋转中心会漂移，
- *     位移对 f **不单调**（实测边缘反而比轴线动得多）。
- *
- * 正确做法：把刚体变换拆成螺旋量（轴 n、转角 θ、轴上一点 c、沿轴平移 d），
- * 只把 θ 和 d 按 f 缩放。于是 f=0 是单位阵、f=1 是原变换、位移随 f 单调增加，
- * 且全程保持刚体（高斯不会被拉伸、不会剪切）。
- */
-const rigidPower = (m: Float32Array, f: number, out: Float32Array) => {
-    if (f >= 1 - 1e-9) {
-        out.set(m);
-        return out;
-    }
-    if (f <= 1e-9) {
-        out.fill(0);
-        out[0] = out[5] = out[10] = 1;
-        return out;
-    }
-
-    const q = new Quat();
-    rotationOf(m, q);
-    // w < 0 时整体取反，保证 θ ∈ [0, π]
-    const sign = q.w < 0 ? -1 : 1;
-    const theta = 2 * Math.acos(clamp(q.w * sign, -1, 1));
-
-    const tx = m[3], ty = m[7], tz = m[11];
-
-    if (theta < 1e-7) {
-        // 纯平移
-        out.set(m);
-        out[3] = tx * f;
-        out[7] = ty * f;
-        out[11] = tz * f;
-        return out;
-    }
-
-    const s = Math.sin(theta * 0.5);
-    const nx = (q.x * sign) / s;
-    const ny = (q.y * sign) / s;
-    const nz = (q.z * sign) / s;
-
-    // 沿轴的平移量 d = n·t，其余由"轴经过某点 c"提供
-    const d = nx * tx + ny * ty + nz * tz;
-    const px = tx - d * nx;
-    const py = ty - d * ny;
-    const pz = tz - d * nz;
-
-    // 在 ⟂ n 的平面里解 (I - R)c = t_perp，取 c = a·u + b·v
-    let ux = 1, uy = 0, uz = 0;
-    if (Math.abs(nx) >= 0.9) {
-        ux = 0; uy = 1; uz = 0;
-    }
-    // u = 归一化(n × u0)，保证 u ⟂ n
-    let ax = ny * uz - nz * uy;
-    let ay = nz * ux - nx * uz;
-    let az = nx * uy - ny * ux;
-    const alen = Math.hypot(ax, ay, az) || 1;
-    ux = ax / alen; uy = ay / alen; uz = az / alen;
-    ax = ux; ay = uy; az = uz;
-    // v = n × u
-    const vx = ny * az - nz * ay;
-    const vy = nz * ax - nx * az;
-    const vz = nx * ay - ny * ax;
-
-    const alpha = px * ux + py * uy + pz * uz;
-    const beta = px * vx + py * vy + pz * vz;
-
-    const c1 = 1 - Math.cos(theta);
-    const s1 = Math.sin(theta);
-    // [c1 s1; -s1 c1]·[a b]ᵀ = [alpha beta]ᵀ，det = 2(1-cosθ)
-    const det = c1 * c1 + s1 * s1;
-    const ca = (alpha * c1 - beta * s1) / det;
-    const cb = (alpha * s1 + beta * c1) / det;
-
-    const cx = ca * ux + cb * vx;
-    const cy = ca * uy + cb * vy;
-    const cz = ca * uz + cb * vz;
-
-    // R' = rot(n, f·θ)，t' = c - R'c + (f·d)·n
-    const hf = f * theta * 0.5;
-    const qf = new Quat(nx * Math.sin(hf), ny * Math.sin(hf), nz * Math.sin(hf), Math.cos(hf));
-    const rc = new Vec3();
-    qf.transformVector(new Vec3(cx, cy, cz), rc);
-    return toAffine(qf, new Vec3(
-        cx - rc.x + f * d * nx,
-        cy - rc.y + f * d * ny,
-        cz - rc.z + f * d * nz
-    ), out);
-};
-
 
 // ---------------------------------------------------------------------------
 // Catmull-Rom 重采样
@@ -265,18 +151,23 @@ const catmullRom = (p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: number, out: Vec3
 // BendPath
 // ---------------------------------------------------------------------------
 
-// 每个受影响高斯的分档结果（紧凑存储：4 字节/高斯，30 万点也才 1.2 MB）
+/**
+ * 每个受影响高斯归属到**哪一环**。
+ *
+ * 2026-11-08 改版（用户要求"环内高斯位置关系保持相对、不许跑出环外"）：
+ * 一环 = 一个刚性变换，环里的所有高斯**共用同一个矩阵**，所以它们的相对位置
+ * 严格不变、永远待在环里。
+ *
+ * 之前是"轴向 8 档 × 径向 8 档"的加权混合：环内每个高斯拿到的位移都不一样
+ * （越靠管壁越小），结果就是环被拉开、高斯散成一片 —— 那正是要修的现象。
+ */
 class BendAffect {
     rows: Uint32Array;      // 受影响的 splat 行号
-    ring: Uint8Array;       // 环号（0..rings-1）
-    axial: Uint8Array;      // 环内轴向档（0..AXIAL_BINS-1）
-    radial: Uint8Array;     // 径向衰减档（0..RADIAL_BINS-1）
+    ring: Uint8Array;       // 归属的环号（0..rings-1，自适应环数 ≤ 96 放得下）
 
     constructor(n: number) {
         this.rows = new Uint32Array(n);
         this.ring = new Uint8Array(n);
-        this.axial = new Uint8Array(n);
-        this.radial = new Uint8Array(n);
     }
 
     get length() {
@@ -419,8 +310,6 @@ class BendPath {
     computeAffect(x: Float32Array, y: Float32Array, z: Float32Array, numSplats: number, state?: Uint8Array, hideMask = 0) {
         const rows: number[] = [];
         const ringIdx: number[] = [];
-        const axialIdx: number[] = [];
-        const radialIdx: number[] = [];
 
         const min = new Vec3();
         const max = new Vec3();
@@ -483,23 +372,18 @@ class BendPath {
                 continue;
             }
 
-            // 轴向：落在第 bestSeg 与 bestSeg+1 环之间
-            // 存成 (环号, 环内档) 两段，环号取靠前一环，轴向档 = t * (AXIAL_BINS-1)
-            const axial = Math.round(bestT * (AXIAL_BINS - 1));
-            // 径向：0 = 轴线上（形变最强），AXIAL/RADIAL_BINS-1 = 边缘（形变归零）
-            const radial = Math.round(smoothstep(Math.sqrt(bestD2) / this.radius) * (RADIAL_BINS - 1));
+            // 归属到**最近的那一环**（线段内 t<0.5 归前一环，否则归后一环）。
+            // 一环一个刚性变换 ⇒ 环内相对位置严格保持。
+            const ring = bestT < 0.5 ? bestSeg : Math.min(n - 1, bestSeg + 1);
 
             rows.push(i);
-            ringIdx.push(bestSeg);
-            axialIdx.push(axial);
-            radialIdx.push(radial);
+            ringIdx.push(ring);
         }
 
         const affect = new BendAffect(rows.length);
         affect.rows.set(rows);
         affect.ring.set(ringIdx);
-        affect.axial.set(axialIdx);
-        affect.radial.set(radialIdx);
+
         return affect;
     }
 
@@ -521,8 +405,33 @@ class BendPath {
     // 结构上不可能把高斯甩出去。
     // ------------------------------------------------------------------
 
-    /** 手动添加的锚点，按弧长参数 s∈[0,1] 排序。位移在同一坐标系（splat 局部坐标）。 */
-    anchors: { s: number, disp: Vec3 }[] = [];
+    /**
+     * 锚点：由"用户点的控制点"构成（`initAnchorsFromPoints()`）。
+     * 每个锚点 = 原始位置 p + 位移 disp（都在 splat 局部坐标里），s = 它在这条折线上的弧长参数。
+     */
+    anchors: { s: number, p: Vec3, disp: Vec3 }[] = [];
+
+    /**
+     * 用构造时的控制点建锚点表：第 i 个控制点 = 第 i 个锚点（位移清零）。
+     *
+     * 控制点就是锚点，也**就是这条折线本身** —— 用户沿柄点一串，点完按「生成」，
+     * 环就铺在相邻锚点之间。s 用累积弧长归一化，保证升序（点的时候要从一端往另一端点）。
+     */
+    initAnchorsFromPoints() {
+        const pts = this.points;
+        const n = pts.length;
+        const cum = new Float64Array(n);
+        let total = 0;
+        for (let i = 1; i < n; i++) {
+            total += pts[i].distance(pts[i - 1]);
+            cum[i] = total;
+        }
+        this.anchors = pts.map((p, i) => ({
+            s: total > 0 ? cum[i] / total : (n > 1 ? i / (n - 1) : 0),
+            p: p.clone(),
+            disp: new Vec3()
+        }));
+    }
 
     // 锚点判定/增删用的容差（弧长参数）
     static readonly ANCHOR_EPS = 1e-4;
@@ -546,7 +455,8 @@ class BendPath {
             return false;
         }
         const clamped = clamp(s, 0, 1);
-        this.anchors.push({ s: clamped, disp: new Vec3() });
+        const pt = this.pointAt(clamped);
+        this.anchors.push({ s: clamped, p: pt, disp: new Vec3() });
         this.anchors.sort((a, b) => a.s - b.s);
         return true;
     }
@@ -594,6 +504,24 @@ class BendPath {
             }
         }
         return null;
+    }
+
+    /** 折线上弧长参数 s 处的点（线性插值，给"在任意位置加锚点"用）。 */
+    pointAt(s: number) {
+        const n = this.rings.length;
+        if (n === 0) {
+            return new Vec3();
+        }
+        const arc = this.arcParams();
+        const t = clamp(s, 0, 1);
+        for (let i = 1; i < n; i++) {
+            if (arc[i] >= t) {
+                const span = arc[i] - arc[i - 1];
+                const u = span > 1e-12 ? (t - arc[i - 1]) / span : 0;
+                return new Vec3().lerp(this.rings[i - 1], this.rings[i], u);
+            }
+        }
+        return this.rings[n - 1].clone();
     }
 
     // 各环的弧长参数（0..1）
@@ -744,84 +672,42 @@ class BendPath {
     /**
      * 把每环矩阵展开成"每槽一个矩阵"的扁平数组（供 `TransformPalette.setTransformsBulk`）。
      *
-     * 槽布局：`slot = (ring * AXIAL_BINS + axial) * RADIAL_BINS + radial`
+     * 槽布局：`slot = oldSlot * 环数 + ring`（一环一个刚性矩阵）。
+     *
+     * 环内所有高斯共用同一个矩阵 ⇒ 相对位置严格保持、不会跑出环外。
+     * （旧实现是"轴向 8 档 × 径向 8 档"的加权：环内位移随到管壁的距离衰减，
+     *   环被拉成扇形、高斯散成点 —— 2026-11-08 按用户要求删掉。）
      *
      * @param ringMats - 每环的 3x4 矩阵
-     * @param oldMats - 每个"旧调色板索引槽"的 3x4 矩阵（用于叠加已有变换），长度 = oldSlotCount
-     * @param out - 长度 = oldSlotCount * slotCount * 12
+     * @param oldMats - 每个"旧调色板索引槽"的 3x4 矩阵（用于叠加已有变换）
+     * @param out - 长度 = oldMats.length * 环数 * 12
      */
     buildMatrices(ringMats: Float32Array[], oldMats: Float32Array[], out: Float32Array) {
         const n = this.rings.length;
         const id = new Float32Array(12);
         id[0] = id[5] = id[10] = 1;
-
         const tmp = new Float32Array(12);
-        const tmp2 = new Float32Array(12);
-        const tmp3 = new Float32Array(12);
-        const rel = new Float32Array(12);
-        const pow = new Float32Array(12);
 
         let slot = 0;
         for (let k = 0; k < oldMats.length; k++) {
             const old = oldMats[k] ?? id;
             for (let i = 0; i < n; i++) {
-                const Ti = ringMats[i] ?? id;
-                const Tj = ringMats[Math.min(n - 1, i + 1)] ?? id;
-                // 第 i 环 → 第 i+1 环的**相对**变换，以及它的分数次幂
-                // D = T_{i+1} ∘ T_i^{-1}；T(w) = D^w ∘ T_i
-                const same = i === n - 1;
-                if (!same) {
-                    invertRigid(Ti, tmp3);
-                    mulAffine(Tj, tmp3, rel);
+                const dst = slot * 12;
+                const m = mulAffine(ringMats[i] ?? id, old, tmp);
+                for (let j = 0; j < 12; j++) {
+                    out[dst + j] = m[j];
                 }
-
-                for (let a = 0; a < AXIAL_BINS; a++) {
-                    const wa = same || n < 2 ? 0 : a / (AXIAL_BINS - 1);
-                    if (wa === 0) {
-                        tmp2.set(Ti);
-                    } else {
-                        // 螺旋插值：**不能**把两个绝对矩阵的旋转 slerp、平移 lerp 直接混。
-                        // 绝对矩阵的平移量 t = P - R·P 正比于"旋转中心离局部原点的距离"；
-                        // 这份数据物体中心离局部原点约 0.10 m、一根柄只有 0.03 m，
-                        // 线性混出来的中间变换会把高斯甩到几十厘米外（实测"弯曲部分飞出去"）。
-                        rigidPower(rel, wa, pow);
-                        mulAffine(pow, Ti, tmp2);
-                    }
-
-                    for (let r = 0; r < RADIAL_BINS; r++) {
-                        // 径向：0 = 轴线（全量形变），RADIAL_BINS-1 = 边缘（归零）
-                        const f = 1 - smoothstep(r / (RADIAL_BINS - 1));
-                        // 用**刚体的分数次幂**做衰减（见 rigidPower 的说明）：
-                        // 既不会把高斯整体缩小，位移也随 f 单调
-                        rigidPower(tmp2, f, tmp);
-                        // 叠加该行原有的调色板变换
-                        const dst = slot * 12;
-                        const m = mulAffine(tmp, old, tmp3);
-                        for (let j = 0; j < 12; j++) {
-                            out[dst + j] = m[j];
-                        }
-                        slot++;
-                    }
-                }
+                slot++;
             }
         }
         return out;
-    }
-
-    static axialBins() {
-        return AXIAL_BINS;
-    }
-
-    static radialBins() {
-        return RADIAL_BINS;
     }
 }
 
 export {
     BendPath,
     BendAffect,
-    AXIAL_BINS,
-    RADIAL_BINS,
+
     identity,
     mulAffine,
     toAffine,

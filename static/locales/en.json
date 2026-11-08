@@ -698,14 +698,14 @@
   "panel.floater.tooLarge": "{{n}} gaussians: an automatic detection pass would freeze the app for about {{sec}}s, so it is paused (moving sliders stays responsive). Press \"Select only\" or \"Remove floaters\" to compute it on demand.",
   "popup.exportOutOfMemory": "Not enough memory to save: this model needs about {{size}} GB and the browser could not allocate it. Try exporting a smaller selection (select first, then \"Export selected\"), crop the model, or use the PLY / Splat format (those stream straight to disk).",
   "popup.exportLargeConfirm": "This export makes large one-off memory allocations: about {{size}} GB of temporary memory and roughly {{sec}}s. Continue?",
-  "bend.hint": "Click along the stalk to place 2+ control points, then Generate: rings are laid out automatically (density follows the Size slider) and only constrain the gaussians between them. Rings cannot be dragged: click a ring and press \"Anchor\" to add an anchor (only anchors are draggable). Drag an anchor: the gaussians move, fading out to the neighbouring anchors / the stalk ends.",
+  "bend.hint": "Left-click along the stalk to drop ANCHORS (one after another, from one end to the other), then Generate: rings are laid out between neighbouring anchors and each ring moves its gaussians rigidly (relative positions preserved). Click an anchor to select it, then drag it — rings near it follow and fade out to the next anchor. Size slider sets how thick the captured tube is.",
   "bend.rings": "Rings",
   "bend.radius": "Size",
   "bend.build": "Generate",
   "bend.apply": "Apply",
   "bend.clear": "Clear",
   "bend.load-path": "Load Path",
-  "bend.ready": "Rings ready: click a ring, then \"Anchor\" to add an anchor",
+  "bend.ready": "Rings ready: click an anchor, then drag it",
   "bend.no-splat": "Select a model first",
   "bend.nothing-in-radius": "No gaussians inside the affect radius: increase it",
   "bend.too-many-slots": "This region already carries transforms (or is too large). Apply those first, or lower Rings / Radius.",
@@ -715,5 +715,7 @@
   "bend.anchor": "Anchor",
   "bend.anchor-selected": "Anchor selected: drag it; neighbours fade out to the next anchor",
   "bend.constraint-ring": "Constraint ring: only anchors can be dragged (press \"Anchor\" to promote this ring)",
-  "bend.target-mode": "Loaded from a path file: make your edits there, or press Clear and redraw with anchors"
+  "bend.target-mode": "Loaded from a path file: make your edits there, or press Clear and redraw with anchors",
+  "bend.anchor-delete": "Delete Anchor",
+  "bend.too-many-anchors": "Too many anchors (max 16): delete some first"
 }

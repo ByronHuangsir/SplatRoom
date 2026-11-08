@@ -698,14 +698,14 @@
   "panel.floater.tooLarge": "{{n}} Gauß-Punkte: Eine automatische Erkennung würde die App etwa {{sec}}s blockieren und ist deshalb pausiert (Regler bleiben bedienbar). Auf „Nur auswählen\" oder „Floater entfernen\" wird sie sofort berechnet.",
   "popup.exportOutOfMemory": "Nicht genug Speicher zum Speichern: Dieses Modell braucht etwa {{size}} GB. Exportieren Sie eine kleinere Auswahl (erst auswählen), schneiden Sie das Modell zu, oder nutzen Sie PLY / Splat (die schreiben direkt auf die Platte).",
   "popup.exportLargeConfirm": "Dieser Export erzeugt einmalig große Speicherzuweisungen: etwa {{size}} GB temporärer Speicher und rund {{sec}} s. Fortfahren?",
-  "bend.hint": "Kontrollpunkte setzen (2+), dann Erzeugen: Ringe werden nach dem Size-Regler automatisch verteilt und begrenzen nur die Bewegung der Gaussians dazwischen. Ringe sind nicht ziehbar — Ring wählen und \"Anker\" drücken (nur Anker sind ziehbar).",
+  "bend.hint": "Linksklick entlang des Stiels setzt ANKER (nacheinander von einem Ende zum anderen), dann Erzeugen: Ringe liegen zwischen benachbarten Ankern und bewegen ihre Gaussians starr mit (relative Lage bleibt erhalten). Anker anklicken und ziehen — nahe Ringe folgen, zum nächsten Anker hin abnehmend.",
   "bend.rings": "Ringe",
   "bend.radius": "Größe",
   "bend.build": "Erzeugen",
   "bend.apply": "Anwenden",
   "bend.clear": "Löschen",
   "bend.load-path": "Pfad laden",
-  "bend.ready": "Ringe bereit: Ring wählen, dann \"Anker\" zum Hinzufügen",
+  "bend.ready": "Ringe bereit: Anker anklicken, dann ziehen",
   "bend.no-splat": "Zuerst ein Modell auswählen",
   "bend.nothing-in-radius": "Keine Gaussians im Wirkungsradius: Radius erhöhen",
   "bend.too-many-slots": "Dieser Bereich trägt bereits Transformationen (oder ist zu groß). Erst anwenden oder Ringe / Radius verringern.",
@@ -715,5 +715,7 @@
   "bend.anchor": "Anker",
   "bend.anchor-selected": "Anker gewählt: ziehen; die Wirkung fällt zu den Nachbarankern hin auf 0 ab",
   "bend.constraint-ring": "Haltering: nur Anker lassen sich ziehen (diesen Ring über \"Anker\" hochstufen)",
-  "bend.target-mode": "Pfadmodus: dort ändern oder Löschen und mit Ankern neu zeichnen"
+  "bend.target-mode": "Pfadmodus: dort ändern oder Löschen und mit Ankern neu zeichnen",
+  "bend.anchor-delete": "Anker löschen",
+  "bend.too-many-anchors": "Zu viele Anker (max. 16): zuerst einige löschen"
 }
