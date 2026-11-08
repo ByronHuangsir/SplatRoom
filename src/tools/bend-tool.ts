@@ -22,7 +22,7 @@
  *     提交前算好传进去 —— 与 `splats-transform-handler.ts` 的 P0-5 是同一个坑。
  */
 import { Button, Container, Label, SliderInput } from '@playcanvas/pcui';
-import { Entity, Mat4, Quat, Ray, TranslateGizmo, Vec3, Vec4 } from 'playcanvas';
+import { Mat4, Quat, Ray, Vec3, Vec4 } from 'playcanvas';
 
 import { BendPaletteOp, MultiOp, SelectOp } from '../core/edit-ops';
 import { Events } from '../core/events';
@@ -146,13 +146,25 @@ class BendTool {
         i18n.bindText(radiusLabel, 'bend.radius');
         const radiusSlider = new SliderInput({
             class: 'bend-slider',
-            min: 0.3,
-            max: 8,
+            min: 0.15,
+            max: 5,
+            step: 0.05,
+            value: 1.2,
+            precision: 2
+        });
+        const radiusValue = new Label({ class: ['select-toolbar-label', 'bend-radius-value'], text: '1.2%' });
+
+        const gainLabel = new Label({ class: 'select-toolbar-label', text: 'Gain' });
+        i18n.bindText(gainLabel, 'bend.gain');
+        const gainSlider = new SliderInput({
+            class: 'bend-gain-slider',
+            min: 0.5,
+            max: 3,
             step: 0.1,
-            value: 3,
+            value: 1,
             precision: 1
         });
-        const radiusValue = new Label({ class: ['select-toolbar-label', 'bend-radius-value'], text: '3.0%' });
+        const gainValue = new Label({ class: ['select-toolbar-label', 'bend-gain-value'], text: '1.0x' });
 
         const buildButton = new Button({ class: ['select-toolbar-button', 'bend-build'] });
         i18n.bindText(buildButton, 'bend.build');
@@ -180,6 +192,9 @@ class BendTool {
         toolbar.append(radiusLabel);
         toolbar.append(radiusSlider);
         toolbar.append(radiusValue);
+        toolbar.append(gainLabel);
+        toolbar.append(gainSlider);
+        toolbar.append(gainValue);
         toolbar.append(buildButton);
         toolbar.append(applyButton);
         toolbar.append(clearButton);
@@ -191,52 +206,28 @@ class BendTool {
         // ---- 3D 内嵌覆盖层（环、折线、控制点）----
         const overlay = new ToolOverlay();
 
-        // ---- gizmo ----
-        const gizmo = new TranslateGizmo(scene.camera.camera, scene.gizmoLayer);
-        const gizmoEntity = new Entity('bendRingHandle');
+        // ---- 拖拽（不用 PlayCanvas 的 TranslateGizmo）----
+        //
+        // 为什么不用 gizmo：TranslateGizmo 内部有自己的拖拽状态机，只要在拖动过程中
+        // attach/detach（我们每次更新都要刷新锚点位置）就会**结束当前拖拽**，
+        // 表现就是"锚点只能挪一点点就停了"。改成自己算：
+        // 按在锚点上 → 取相机射线与"过锚点、垂直视线"的平面求交 → 鼠标移动多少，
+        // 锚点就在这个平面里移动多少（再乘灵敏度）。行为完全可控，也不依赖引擎内部状态。
         const transformHandler = new BendTransformHandler();
-
-        gizmo.on('render:update', () => {
-            scene.forceRender = true;
-        });
-        gizmo.on('transform:start', () => {
-            scene.forceRender = true;
-        });
-        gizmo.on('transform:move', () => {
-            // gizmo 在世界空间里；换成 splat 局部空间（= splatData 的数据空间）后推给会话
-            const session = current;
-            if (!session || selectedAnchor < 0) {
-                return;
-            }
-            mat.invert(session.splat.worldTransform);
-            mat.transformPoint(gizmoEntity.getLocalPosition(), v);
-            // 锚点模型：把"被拖到的位置"换成该锚点的位移，然后由位移沿弧长插出整条
-            // 变形中心线，再反解每环刚体变换（见 bend-core 的锚点模型注释）。
-            // 位移是有界的（最大就是拖动量），所以结构上不可能把高斯甩出去。
-            if (session.targetMode) {
-                setStatus('bend.target-mode');
-                return;
-            }
-            const anchor = session.path.anchors[selectedAnchor];
-            if (!anchor) {
-                return;
-            }
-            // 位移 = 拖到的位置 − 该锚点原始位置；由位移沿弧长插出整条变形中心线，
-            // 环随中心线走，环内高斯整体刚性随环移动（不会散开）
-            anchor.disp.sub2(v, anchor.p);
-            session.path.ringTransformsFromAnchors(session.ringMats);
-            session.dirty = true;
-            updateLive();
-        });
-        gizmo.on('transform:end', () => {
-            refreshGizmo();
-            scene.forceRender = true;
-        });
+        const dragHit = new Vec3();
+        const tmpSub = new Vec3();
+        let lastPointerX = 0;
+        let lastPointerY = 0;
+        let draggingAnchor = -1;
+        let dragging = false;
+        let dragMoved = false;
 
         // ---- 状态 ----
         let active = false;
         let splat: Splat = null;
         let controlPoints: Vec3[] = [];
+        // 拖动灵敏度：1.0 = 锚点跟手；>1 拖同样的距离弯得更狠
+        let bendGain = 1;
         // 当前选中的锚点（索引进 controlPoints / path.anchors）
         let selectedAnchor = -1;
         let current: BendSession = null;
@@ -245,7 +236,8 @@ class BendTool {
 
 
         // 半径用"占柄长的百分比"表示（跨模型单位通用）：3% 是默认值
-        let displayRadiusPct = 3;
+        // 默认 1.2%：细柄本身只有零点几毫米粗，3% 会把旁边的东西一起卷进来
+        let displayRadiusPct = 1.2;
         let radiusTouched = false;
 
         const polylineLength = (pts: Vec3[]) => {
@@ -333,15 +325,13 @@ class BendTool {
             return out;
         };
 
+        // 选中锚点的可视化就是覆盖层里那个加粗的方框（见 overlay provider），
+        // 这里只负责在状态变化后触发一次重绘。
         const refreshGizmo = () => {
-            gizmo.detach();
-            // 只有**锚点**才出现 gizmo：锚点之间的环是约束环，只负责分权重，不能单独拖
-            if (!active || !current || selectedAnchor < 0 || selectedAnchor >= current.path.anchors.length) {
+            if (!active) {
                 return;
             }
-            anchorWorld(current, selectedAnchor, v);
-            gizmoEntity.setLocalPosition(v);
-            gizmo.attach(gizmoEntity);
+            scene.forceRender = true;
         };
 
         // ---- 拾取：点击处的可见表面点（不依赖 sorter，两条渲染通路都能用）----
@@ -756,6 +746,13 @@ class BendTool {
             rebuildKeepingAnchors();
         };
         radiusSlider.on('change', () => applySizePct(radiusSlider.value));
+        // 灵敏度只影响"拖多狠 → 减多少"，不需要重建会话
+        const applyGain = (g: number) => {
+            bendGain = g;
+            gainValue.text = `${g.toFixed(1)}x`;
+        };
+        gainSlider.on('drag', () => applyGain(gainSlider.value));
+        gainSlider.on('change', () => applyGain(gainSlider.value));
 
         // ---- 覆盖层：环 + 折线 + 控制点 + 目标折线 ----
         overlay.provider = (writer: OverlayWriter) => {
@@ -849,18 +846,44 @@ class BendTool {
         let clickX = 0;
         let clickY = 0;
 
-        const pointerdown = (e: PointerEvent) => {
-            if (!clicked && isPrimary(e)) {
-                clicked = true;
-                clickX = e.offsetX;
-                clickY = e.offsetY;
-            }
-        };
 
         const pointermove = (e: PointerEvent) => {
             if (clicked && Math.hypot(e.offsetX - clickX, e.offsetY - clickY) > CLICK_TOLERANCE) {
                 clicked = false;
             }
+
+            // 拖拽锚点：屏幕平面内的移动量 × 灵敏度
+            if (!dragging || draggingAnchor < 0 || !current) {
+                return;
+            }
+            const session = current;
+            const anchor = session.path.anchors[draggingAnchor];
+            if (!anchor) {
+                return;
+            }
+            const dx = e.offsetX - lastPointerX;
+            const dy = e.offsetY - lastPointerY;
+            if (dx === 0 && dy === 0) {
+                return;
+            }
+            lastPointerX = e.offsetX;
+            lastPointerY = e.offsetY;
+            anchorWorld(session, draggingAnchor, v);
+            dragWorldDelta(dx, dy, v, dragHit);
+            // 世界增量 → 局部（splat 数据空间）增量
+            const delta = dragHit;
+            mat.invert(session.splat.worldTransform);
+            mat.transformVector(delta, delta);
+            if (delta.lengthSq() < 1e-20) {
+                return;
+            }
+            anchor.disp.add(delta.mulScalar(bendGain));
+            session.path.ringTransformsFromAnchors(session.ringMats);
+            session.dirty = true;
+            dragMoved = true;
+            updateLive();
+            e.preventDefault();
+            e.stopPropagation();
         };
 
         // 屏幕点选锚点：量到"锚点标记（方框中心）"的屏幕距离
@@ -899,7 +922,71 @@ class BendTool {
          *   2. 点在别处 → 在那个表面位置**加一个新锚点**（会话已存在就立刻重铺环）。
          * 锚点就是折线本身：沿柄从一端往另一端点一串，点完按「生成」。
          */
+        /**
+         * 屏幕像素位移 → 世界位移（在过锚点、垂直于视线的平面里），1:1 跟手。
+         *
+         * 为什么不用 `scene.camera.getRay` + 平面求交：这套引擎里 `getRay` 调的是
+         * `camera.screenToWorld(x, y, z, out)`，而 `CameraComponent.screenToWorld` 的签名
+         * 是 `(x, y, z, cw, ch, out)` —— 第 4 个参数被当成画布宽度传进去了，
+         * 于是射线方向是错的（实测锚点跑 4 倍以上）。这里直接用投影矩阵 + 画布高度换算：
+         *   每像素世界尺寸 = (2 / P[1][1]) / 画布高 × 视深（正交时为 1）。
+         */
+        const dragWorldDelta = (dxPx: number, dyPx: number, anchorW: Vec3, out: Vec3) => {
+            const cam = scene.camera;
+            const cameraPos = cam.mainCamera.getPosition();
+            const fwd = cam.mainCamera.forward;
+            const depth = Math.max(1e-5, tmpSub.sub2(anchorW, cameraPos).dot(fwd));
+            const proj = cam.camera.projectionMatrix;
+            const clientHeight = Math.max(1, scene.canvas.clientHeight);
+            const perPx = (2 / proj.data[5]) / clientHeight * (cam.ortho ? 1 : depth);
+            const wt = cam.mainCamera.getWorldTransform();
+            wt.getX(right).normalize();
+            wt.getY(upv).normalize();
+            out.copy(right).mulScalar(dxPx * perPx).add(upv.mulScalar(-dyPx * perPx));
+            return out;
+        };
+
+        const pointerdown = (e: PointerEvent) => {
+            if (!clicked && isPrimary(e)) {
+                clicked = true;
+                clickX = e.offsetX;
+                clickY = e.offsetY;
+            }
+
+            // 按在锚点上 => 立刻进入拖拽（不等 mouseup）
+            if (!splat || !isPrimary(e) || !current) {
+                return;
+            }
+            const hit = pickAnchor(e.offsetX, e.offsetY);
+            if (hit < 0) {
+                return;
+            }
+            selectedAnchor = hit;
+            draggingAnchor = hit;
+            dragging = true;
+            dragMoved = false;
+            lastPointerX = e.offsetX;
+            lastPointerY = e.offsetY;
+            updateButtons();
+            e.preventDefault();
+            e.stopPropagation();
+        };
+
         const pointerup = (e: PointerEvent) => {
+            // 结束拖拽
+            if (dragging) {
+                dragging = false;
+                draggingAnchor = -1;
+                refreshGizmo();
+                scene.forceRender = true;
+                clicked = false;
+                if (dragMoved) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
+            }
+
             if (!splat || !clicked || !isPrimary(e)) {
                 return;
             }
@@ -940,17 +1027,7 @@ class BendTool {
         };
 
         // ---- 工具激活/停用 ----
-        const updateGizmoSize = () => {
-            const { camera, canvas } = scene;
-            if (camera.ortho) {
-                gizmo.size = 1125 / canvas.clientHeight;
-            } else {
-                gizmo.size = 1200 / Math.max(canvas.clientWidth, canvas.clientHeight);
-            }
-        };
-        updateGizmoSize();
-        events.on('camera.resize', updateGizmoSize);
-        events.on('camera.ortho', updateGizmoSize);
+
 
         /**
          * 只读自检钩子（`docs/verify/verify-bend.cjs` 用）。
@@ -1022,6 +1099,21 @@ class BendTool {
                     }
                     return out;
                 })(),
+                anchorScreen: (() => {
+                    const out: number[][] = [];
+                    if (current) {
+                        const cw = canvasContainer.dom.clientWidth;
+                        const ch = canvasContainer.dom.clientHeight;
+                        const sp = new Vec3();
+                        for (let i = 0; i < current.path.anchors.length; i++) {
+                            anchorWorld(current, i, v);
+                            scene.camera.worldToScreen(v, sp);
+                            out.push([sp.x * cw, sp.y * ch]);
+                        }
+                    }
+                    return out;
+                })(),
+                gain: bendGain,
                 ringPos,
                 selected: selectedAnchor,
                 dirty: current ? current.dirty : false,

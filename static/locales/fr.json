@@ -717,5 +717,6 @@
   "bend.constraint-ring": "Anneau de contrainte : seules les ancres se déplacent (promouvoir cet anneau via Ancre)",
   "bend.target-mode": "Mode trajet : modifiez le fichier, ou Effacer puis redessiner avec des ancres",
   "bend.anchor-delete": "Supprimer l ancre",
-  "bend.too-many-anchors": "Trop d ancres (max 16) : supprimez-en d abord"
+  "bend.too-many-anchors": "Trop d ancres (max 16) : supprimez-en d abord",
+  "bend.gain": "Sensibilité"
 }

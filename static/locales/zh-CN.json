@@ -717,5 +717,6 @@
   "bend.constraint-ring": "约束环：只有锚点能拖（想拖这一环，先点「锚点」把它升级）",
   "bend.target-mode": "当前是路径文件模式：请在文件里改，或点「清空」后用锚点重画",
   "bend.anchor-delete": "删锚点",
-  "bend.too-many-anchors": "锚点太多了（最多 16 个）：先删掉几个"
+  "bend.too-many-anchors": "锚点太多了（最多 16 个）：先删掉几个",
+  "bend.gain": "灵敏度"
 }

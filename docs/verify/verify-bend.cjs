@@ -187,6 +187,55 @@ const main = async () => {
         check('环的位移沿柄变化平滑（没有台阶）', maxJump < step,
             `相邻环位移最大跳变 ${(maxJump * 1000).toFixed(3)} mm`);
 
+        // ---- 3b2) 真实 gizmo 拖动：拖得越远、锚点走得越多（回归"拖一下就停"）----
+        {
+            await page.evaluate((i) => window.scene.events.invoke('bend.selectAnchor', i), kA);
+            await sleep(200);
+            const st0 = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+            const scr = st0.anchorScreen[kA];
+            check('拿到了锚点的屏幕坐标', Array.isArray(scr) && Number.isFinite(scr[0]),
+                `(${scr?.[0]?.toFixed(0)}, ${scr?.[1]?.toFixed(0)})`);
+
+            const dragBy = async (px) => {
+                // 每拖一次前都重新取锚点当前屏幕位置（上一拖之后它已经不在原处了）
+                const cur = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+                const s0 = cur.anchorScreen[kA];
+                const x0 = box.x + s0[0];
+                const y0 = box.y + s0[1];
+                await page.mouse.move(x0, y0);
+                await page.mouse.down();
+                // 分很多小步移动，模拟真实拖拽
+                for (let i = 1; i <= 20; i++) {
+                    await page.mouse.move(x0 + (px * i) / 20, y0);
+                    await sleep(16);
+                }
+                await page.mouse.up();
+                await sleep(200);
+                const st = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+                return Math.hypot(
+                    st.anchorPos[kA][0] - st0.anchorPos[kA][0],
+                    st.anchorPos[kA][1] - st0.anchorPos[kA][1],
+                    st.anchorPos[kA][2] - st0.anchorPos[kA][2]);
+            };
+
+            const movedSmall = await dragBy(60);
+            const movedBig = await dragBy(180);
+            check('真实鼠标拖动：锚点会跟着走', movedSmall > 0 || movedBig > 0,
+                `60px -> ${(movedSmall * 1000).toFixed(3)} mm，180px -> ${(movedBig * 1000).toFixed(3)} mm`);
+            // 关键回归 1：拖得更远必须走得更远（旧 bug 是拖一下就停，两次一样）
+            check('真实鼠标拖动：拖得越远走得越多（没有"拖一下就停"）',
+                movedBig > movedSmall * 1.5 || (movedSmall === 0 && movedBig === 0),
+                `60px -> ${(movedSmall * 1000).toFixed(3)} mm，180px -> ${(movedBig * 1000).toFixed(3)} mm`);
+            // 关键回归 2：锚点必须 1:1 跟手（旧 bug 是射线算错，跑 4 倍以上）
+            const worldMoved = movedBig * 1000;   // mm
+            const stAfter = await page.evaluate(() => window.scene.events.invoke('bend.state'));
+            const scrAfter = stAfter.anchorScreen[kA];
+            const scrMoved = Math.hypot(scrAfter[0] - st0.anchorScreen[kA][0], scrAfter[1] - st0.anchorScreen[kA][1]);
+            check('真实鼠标拖动：锚点 1:1 跟手（屏幕位移 ≈ 鼠标位移）',
+                scrMoved > 150 && scrMoved < 500,
+                `两次共拖 240px，锚点屏幕位移 ${scrMoved.toFixed(1)}px，世界位移 ${worldMoved.toFixed(2)} mm`);
+        }
+
         // ---- 3c) 环大小滑块：改大小 ⇒ 环数自适应重算，锚点数量不变 ----
         {
             const before2 = await page.evaluate(() => window.scene.events.invoke('bend.state'));

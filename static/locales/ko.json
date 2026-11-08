@@ -717,5 +717,6 @@
   "bend.constraint-ring": "구속 링: 앵커만 드래그할 수 있습니다(이 링을 움직이려면 앵커로 승격)",
   "bend.target-mode": "경로 파일 모드입니다: 파일에서 수정하거나 지우고 앵커로 다시 그리세요",
   "bend.anchor-delete": "앵커 삭제",
-  "bend.too-many-anchors": "앵커가 너무 많습니다(최대 16): 먼저 삭제하세요"
+  "bend.too-many-anchors": "앵커가 너무 많습니다(최대 16): 먼저 삭제하세요",
+  "bend.gain": "민감도"
 }

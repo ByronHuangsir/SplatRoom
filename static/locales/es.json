@@ -717,5 +717,6 @@
   "bend.constraint-ring": "Anillo de restricción: solo las anclas se arrastran (promociona este anillo con Ancla)",
   "bend.target-mode": "Modo ruta: edita el archivo, o Limpiar y vuelve a dibujar con anclas",
   "bend.anchor-delete": "Borrar ancla",
-  "bend.too-many-anchors": "Demasiadas anclas (máx. 16): borra alguna primero"
+  "bend.too-many-anchors": "Demasiadas anclas (máx. 16): borra alguna primero",
+  "bend.gain": "Sensibilidad"
 }

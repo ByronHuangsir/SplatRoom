@@ -717,5 +717,6 @@
   "bend.constraint-ring": "Haltering: nur Anker lassen sich ziehen (diesen Ring über \"Anker\" hochstufen)",
   "bend.target-mode": "Pfadmodus: dort ändern oder Löschen und mit Ankern neu zeichnen",
   "bend.anchor-delete": "Anker löschen",
-  "bend.too-many-anchors": "Zu viele Anker (max. 16): zuerst einige löschen"
+  "bend.too-many-anchors": "Zu viele Anker (max. 16): zuerst einige löschen",
+  "bend.gain": "Empfindlichkeit"
 }

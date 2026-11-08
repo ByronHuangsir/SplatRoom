@@ -717,5 +717,6 @@
   "bend.constraint-ring": "Anel de restrição: só âncoras podem ser arrastadas (promova este anel em Âncora)",
   "bend.target-mode": "Modo caminho: edite o arquivo, ou Limpar e redesenhe com âncoras",
   "bend.anchor-delete": "Excluir âncora",
-  "bend.too-many-anchors": "Âncoras demais (máx. 16): exclua algumas primeiro"
+  "bend.too-many-anchors": "Âncoras demais (máx. 16): exclua algumas primeiro",
+  "bend.gain": "Sensibilidade"
 }
