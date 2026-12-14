@@ -714,12 +714,14 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
 
         if (texCoord_flags.w == 0.0 && uniform.ringSize > 0.0) {
             // 环模式 = 高斯填充 + 边界环带（supersplat 的 rings 口径）。
-            // 内部保持填充不变；环带（A ∈ [1-band, 1]）用固定 0.6 覆盖填充（半透明，
+            // 内部保持填充不变；环带（A ∈ [1-band, 1]）覆盖填充（半透明，
             // 不是 0.75 那种实线）。带宽下限仍用屏幕导数换算成约 1.2px，避免细小
             // 高斯的环退化成亚像素而闪烁。
+            // ⚠️ 2026-10-24 用户明确：环模式的意义就是看清雾的边界，雾的环必须显示
+            //（固定 0.6，不随 opacity 淡出）。拾取语义 = "核心 ∪ 环线"（见编辑器）。
             let ringBand: f32 = max(uniform.ringSize, length(vec2f(dpdx(A), dpdy(A))) * 1.2);
             if (A >= 1.0 - ringBand) {
-                alpha = 0.6;
+                alpha = 0.6;   // 环带固定亮度：雾也要显示环
             }
         }
 

@@ -77,6 +77,13 @@ export interface SelectionRangeView {
     /** 视投影矩阵（camera.projectionMatrix * camera.viewMatrix） */
     viewProjection: number[] | Float32Array;
     /**
+     * view 矩阵（列主序 16）：雅可比法 2D 椭圆（splat-ellipse2d.ts）需要它取视空间轴 ——
+     * 合并矩阵 viewProjection 的旋转部分不是 view 旋转，不能替代。
+     */
+    viewMatrix: number[] | Float32Array;
+    /** projectionMatrix.data[0]（projMat00）：引擎 focal = viewportW × proj00 */
+    proj00: number;
+    /**
      * 模型的**世界变换**（splat.worldTransform）：splatData 里的 xyz 是模型局部坐标，GPU 路径会乘上它。
      * 漏掉它时，导入时被归一化/缩放过的大模型（真实扫描）投影全错，合成小模型（单位阵）看不出问题。
      */

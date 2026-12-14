@@ -449,14 +449,16 @@ export const preparePickRadius = async (splat: Splat): Promise<boolean> => {
         return false;
     }
 
-    // 2σ 最大轴：与 editor.ts getMaxScales / cpu-pick 的口径逐字一致
+    // 2√2σ × 三轴模长（√(σ₀²+σ₁²+σ₂²)）= 投影椭圆长轴的精确上界。
+    // ⚠️ 不能用 2σ 最大轴：协方差特征值 λ1 可大于单轴 σ_max²（三轴投影叠加），斜向/极扁高斯
+    // 的椭圆长轴会超过"最大轴圆"，候选预筛按圆判会漏（框选漏 56 的根因，见 picker.maxRadiusColumn）。
     const out = new Float32Array(numSplats);
     for (let o = 0; o < numSplats; o += SYNC_CHUNK) {
         const e = Math.min(o + SYNC_CHUNK, numSplats);
         for (let i = o; i < e; i++) {
             const a = s0[i], b = s1[i], c = s2[i];
-            const mx = a > b ? (a > c ? a : c) : (b > c ? b : c);
-            out[i] = 2 * Math.exp(mx);
+            const ea = Math.exp(a), eb = Math.exp(b), ec = Math.exp(c);
+            out[i] = 2 * Math.SQRT2 * Math.sqrt(ea * ea + eb * eb + ec * ec);
         }
         await yieldMacrotask();
     }

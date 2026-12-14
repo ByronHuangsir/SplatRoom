@@ -281,29 +281,15 @@ export const cpuPickRect = (params: CpuPickParams): CpuPickResult => {
                 }
             }
         }
-        // 选：在它覆盖的任一格里，它就是最近的那个（1e-3 相对容差，同表面上相邻高斯差远小于它）
+        // 选：⚠️ 2026-10-24 改为**全部上交主线程**（不再在这里按"圆盘最近"砍）——
+        // 中心框外的大球（语义 A 的目标："环穿过框就选中"）圆盘盖满框、但框内表面更近
+        // ⇒ 这里按最近判会把它们整批砍掉，主线程的环带保留（outerTouch + ringOk）
+        // 根本收不到 ⇒ 框选漏大球（实测 62 个框外前表面漏 21）。防穿透改由主线程
+        // selectVisibleCover 负责：内椭圆（alpha 达标核心）z-buffer 判可见 + 环带保留
+        // 附带"深度合理性"（外椭圆覆盖格子的最近深度 ×2 内）。worker 的 cellMin 仍要铺
+        // （grid 语义保留，虽然主线程会重铺——成本可接受，逻辑简单正确）。
         for (let c = 0; c < n2; c++) {
-            const sx = candGeo[c * 3], sy = candGeo[c * 3 + 1], r = candGeo[c * 3 + 2];
-            const d = candDepth[c];
-            const rr = (r + halfDiag) * (r + halfDiag);
-            let visible = false;
-            for (let gy = gy0[c]; gy <= gy1[c] && !visible; gy++) {
-                const cy = y0 + (gy + 0.5) * CELL - sy;
-                const row = gy * gw;
-                for (let gx = gx0[c]; gx <= gx1[c]; gx++) {
-                    const cx = x0 + (gx + 0.5) * CELL - sx;
-                    if (cx * cx + cy * cy > rr) {
-                        continue;
-                    }
-                    if (d <= cellMin[row + gx] * 1.02) {
-                        visible = true;
-                        break;
-                    }
-                }
-            }
-            if (visible) {
-                cover.push(candId[c]);
-            }
+            cover.push(candId[c]);
         }
     }
 

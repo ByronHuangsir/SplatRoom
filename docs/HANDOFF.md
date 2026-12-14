@@ -33,6 +33,87 @@
 
 ---
 
+## 0.6 最新交接（2026-10-30，版本 3.24.21 / build37）——**先读这一节**
+
+> ⚠️ **本节优先级高于 0.5 与 0 节**（那两节停在 3.23.84 / 3.23.8，已过时但仍可作历史参考）。
+
+### 0.6.1 现在的状态
+
+| 项 | 值 |
+| --- | --- |
+| 版本 / 产物 | **3.24.21** / `release-build37\SplatRoom-3.24.21.exe`（**132.5 MB**，portable，FileVersion=ProductVersion=3.24.21，SHA256 `02E4726B…C380CA`） |
+| 打包复核 | `docs/probes/check-asar-32421.cjs` ⇒ **failed=0，51/51**（版本串 3.24.21、无旧版串、唯一 PLY=test-model.ply、8 wasm、zh-CN 语言包、前表面深度指纹在位） |
+| git HEAD | `b868ec8`（**435 个提交**，分支 master）。⚠️ **工作树有 13 个已跟踪文件被改 + 2 个新增源文件未进 git** |
+| 代码库路径 | `C:\Users\admin\Desktop\3DGS\DeepSeek\SplatRoomV3\SplatRoomV3-0`（原机器路径 `D:\DeepSeek\SplatRoomV2\SplatRoomV3-0`） |
+| 主线状态 | 环模式选择系统（点选/框选）按用户四条终版需求实现并通过规格探针；**SuperSplat 排序键方向差异已定位但尚未实施**（见 0.6.3） |
+
+### 0.6.2 ⚠️⚠️ 最重要的一件事：**build37 的源码不在 git 里**
+
+`release-build37` 是从**未提交的工作树**构建的。以下内容**不在任何提交中**：
+
+- **新增源文件**：`src/splat/splat-ellipse2d.ts`、`src/splat/splat-front-depth.ts`（环模式选择的核心几何与深度实现）
+- **已修改的 13 个文件**：`src/app/editor.ts`、`src/scene/picker.ts`、`src/splat/unified-material.ts` 等（合计 +766 / −215）
+
+⇒ **绝不要用 `git archive HEAD` 或 `git clone` 重建工程**，会丢失全部环模式修复。
+⇒ **恢复方式**（二选一）：
+  - 用本交接包的 `SplatRoomV3-0-源码与文档.zip`（工作树快照，1610 文件，**已实测与源仓库逐文件一致 1609/1610**，唯一差异是 `AI-Diagnostic-Start.cmd` 本就不在源仓库）；
+  - 或从 bundle 克隆后打 `未提交改动-已跟踪文件.patch`（`git apply`，含两个新增文件）。
+
+**已实测的等价性**（交接包 2026-10-30 交付时验证）：
+
+| 验证项 | 结果 |
+| --- | --- |
+| 快照逐文件与源仓库比对（规范化换行） | **1609/1610 一致**，内容不同 0 |
+| 快照解压后 `tsc --noEmit` | **0 错误** |
+| 快照解压后 `rollup -c` | **构建成功**（4 个 worker + 主包） |
+| 重build 的 `dist/index.js` vs build37 asar 内 | 字符串字面量集 10942 vs 10943（多 `pcId`×3，见下）；数学指纹**小根公式 1:1、马氏距离=8 1:1**；`bitcast<u32>` 48:48、`srRingUV` 5:5、`autoframe` 1:1 全一致 |
+| 差异归因 | **minifier 标识符位移**（打包注入 build-id 改变字符频率分析 ⇒ terser 改名顺序变化，`tY`→`cY`），**非逻辑差异**；`pcId` 多 3 处 = unified GPU id 实验是**打包之后**才加的源码（见 0.6.3），属"源码领先于产物"，符合预期 |
+
+### 0.6.3 主线未结事项（按优先级）
+
+#### ① SuperSplat 排序键方向与本项目相反 —— 最高价值未做实验
+
+用户 2026-10-27 要求对比 SuperSplat 源码后发现的**结构性差异**：
+
+| | 深度键 | radix 升序后 | 绘制顺序 |
+| --- | --- | --- | --- |
+| **SuperSplat 3.3.0** | `sortKeys[slot] = u32((1.0 - normDepth) * f32((1u<<20u)-1u))` ⇒ **近大远小** | 索引 0 = **最远** | **back-to-front**（远先画、近后画） |
+| **本项目 Patch 15** | `bitcast<u32>(srDepth)` 再按符号位翻转 ⇒ **近小远大** | 索引 0 = **最近** | 若正序绘制 = **front-to-back**（近先画） |
+
+后果推论（**未实测确证**）：
+- 近的高斯可能被远的盖住 ⇒ 可能就是"排序错序 / 顶视排序错"的根因；
+- pick pass 用 NOBLEND、最后画的赢 ⇒ 每像素得到**最远**的 id ⇒ 与实测"主线框选选了最远的 id"吻合。
+
+**建议的下一步**：把排序键改成 SuperSplat 方向（保序映射后取反 `~srKey`，位宽仍 32），然后验证
+(a) 渲染里近的高斯是否盖住远的；(b) pick 是否变成"最近的赢"。
+⚠️ 改动前**必须**确认引擎其它地方（tile 分配 / 剔除 / depth pass）是否依赖键的大小顺序。
+**状态：尚未实施。**（改动会动 `scripts/apply-patches.js` 的 Patch 15，属引擎补丁 ⇒ 打包后必须跑 `check-asar-32421.cjs` 与 `verify-sort-order.cjs --gpu=both`。）
+
+#### ② unified 通路的 GPU id 拾取 —— 结构性问题
+
+- 已打通前置条件（`enableUnifiedGpuIdPicking`：开 `enableIds` + 资源补 `pcId` 流 + 强制重建 work buffer），
+  探针 `docs/verify/verify-unified-pcid.cjs` 证明**资源侧补流可行**（推翻早前"死路"结论）。
+- 但引擎 `RenderPassPicker` **抓不到 unified 的绘制** ⇒ 整屏 id 缓冲全 0 ⇒ 该通路已**永久禁用并自动回退 CPU**
+  （`src/scene/picker.ts` 的 `unifiedGpuIdDisabled`），行为不回归。
+- 要在 unified 上真正做 GPU id，必须**自己驱动一次画到 idRT 的 unified 渲染**（临时换 camera RT +
+  我们的材质加 PICK_PASS define + srPickMode 写行号）。**未做。**
+- 附带已完成：`src/shaders/unified-shaders.ts` 的 pick pass 在 `srPickMode>0.5` 时**放开 alpha 阈值**（对齐 SuperSplat —— 它也没有 alpha 阈值，雾环因此可选）。
+
+#### ③ 环模式选择系统的口径（已实现并验证，改动前必读）
+
+权威文档：**`docs/环模式选择规格-2026-10-26.md`**（用户四条终版需求 + 全部踩坑）。
+三条铁律：命中 = **2√2σ 投影椭圆内**（= 引擎渲染的环，逐字同源）；深度 = **前表面视深度**（不是中心深度）；
+可见 = 同一采样点只有前表面最深的可选。
+验收：`docs/verify/verify-ring-pick-spec.cjs`（4 需求 6 断言）+ `verify-fog-blank.cjs`（5/5）+ `verify-gs-view.cjs`（真实 gs.ply，绕 X 90°）。
+
+### 0.6.4 交接包 2026-10-30 的实测记录
+
+- `git bundle verify` ⇒ **The bundle records a complete history**（435 提交）
+- zip：1618 条目、**CRC 校验 OK**；解压后 typecheck 0 错、build 成功（见 0.6.2 表）
+- exe：SHA256 与 `release-build37` 源文件**逐字节一致**
+
+---
+
 ## 0.5 最新交接（2026-10-06，版本 3.23.84，提交 `fe6cb72`）——**先读这一节**
 
 ### 0.5.1 现在是什么状态

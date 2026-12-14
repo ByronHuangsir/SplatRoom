@@ -2067,7 +2067,6 @@ class Splat extends Element {
         const events = this.scene.events;
         const selected = this.scene.camera.renderOverlays && events.invoke('selection') === this;
         const cameraMode = events.invoke('camera.mode');
-        const cameraOverlay = events.invoke('camera.overlay');
 
         // WebGPU: the splat material reads its camera matrices from material
         // parameters (see splat-shader-wgsl.ts) because the engine's view uniform
@@ -2086,7 +2085,10 @@ class Splat extends Element {
         // 重新推进 scope —— 所以"值没变就不写"语义完全等价，走缓存逐项比较。
         const pc = this._matParamCache;
         pc.setScalar(material, 'outlineMode', events.invoke('view.outlineSelection') ? 1 : 0);
-        pc.setScalar(material, 'ringSize', (selected && cameraOverlay && cameraMode === 'rings') ? 0.04 : 0);
+        // 环模式：**每一个**高斯都画环（含未选中的雾），见 scene.ts unified 侧同款修复的说明。
+        // 不再要求 selected（否则"刚开环模式、还没选中"时一个环都没有）、也不再要求 cameraOverlay
+        // （camera.overlay 默认 false，绑它会导致环默认不显示 —— 与 2026-10-02 修复统一）。
+        pc.setScalar(material, 'ringSize', (cameraMode === 'rings') ? 0.04 : 0);
 
         // configure colors
         const selectedClr = events.invoke('selectedClr');

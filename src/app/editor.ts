@@ -21,6 +21,8 @@ import type { SelectionRegionSpec } from '../splat/selection-core';
 import { DepthTravel, RangeProjectionCache, SelectionRangeRegion, SelectionRangeView, createRangeCache, regionFromSpec, selectRange, selectRangeFromCache, rangeDistances, screenWindow, tailFractions, vec3Like, viewExtentFromBound, viewExtentFromSplats } from '../splat/selection-range';
 import { prepareSlot, prewarmSplats, workerAnalyze, workerSelect } from '../splat/selection-worker-client';
 import { Splat } from '../splat/splat';
+import { computeSplatEllipse2D } from '../splat/splat-ellipse2d';
+import { invert3x3, pixelRayDirection, splatFrontDistance, viewDepthRate } from '../splat/splat-front-depth';
 import { writeSplatFile } from '../splat/splat-serialize';
 import { State, SelectionOp } from '../splat/splat-state';
 import { resetUnifiedEffect } from '../splat/unified-material';
@@ -1137,10 +1139,15 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         const camera = scene.camera;
         const { width, height } = scene.targetSize;
         const viewProjection = new Mat4().mul2(camera.camera.projectionMatrix, camera.camera.viewMatrix);
+        // view 矩阵单独留一份：雅可比法 2D 椭圆（splat-ellipse2d.ts）需要视空间轴，
+        // 合并矩阵 viewProjection 的旋转部分不是 view 旋转，不能替代。
+        const viewMatrix = new Mat4().copy(camera.camera.viewMatrix);
         const cameraPosition = camera.mainCamera.getPosition();
         const viewDir = camera.mainCamera.getRotation().transformVector(Vec3.FORWARD, new Vec3());
         return {
             viewProjection: viewProjection.data,
+            viewMatrix: viewMatrix.data,
+            proj00: camera.camera.projectionMatrix.data[0],
             cameraPosition: vec3Like(cameraPosition),
             viewDir: vec3Like(viewDir),
             width,
@@ -1508,7 +1515,7 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
     //   · 擦边档改成**椭圆精确贴近度**（最近点归一化半径 / 2σ，容差 1.15）→ 只吃真正落在环
     //     带上的点击，且同样按深度排序；
     //   · 返回整个有序列表，调用方取第一个（最近）或按加选语义顺延 —— 于是规则 ①②③ 同时成立。
-    type EllipsePickTier = 'ellipse' | 'rim';
+    type EllipsePickTier = 'ellipse';
     // `depth` = 高斯**中心**的 clip.w；`t` = 射线进入 2σ 等值面的距离（诊断/日志用）。
     // ⚠️ 排序必须用 `depth`，**不能用 t** —— 见下面第 2026-10-23 条。
     type EllipseHit = { id: number, t: number, depth: number, tier: EllipsePickTier, ratio: number };
@@ -1534,6 +1541,8 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         const s0 = data.getProp('scale_0') as Float32Array;
         const s1 = data.getProp('scale_1') as Float32Array;
         const s2 = data.getProp('scale_2') as Float32Array;
+        // ⚠️ opacity 列是 **pre-sigmoid logit**：minContribution 剔除（渲染不画 ⇒ 拾取不认）需要它
+        const op = data.getProp('opacity') as Float32Array | null;
         const maxScales = getMaxScales(data);
         const numSplats = data.numSplats;
         if (!xs || !ys || !zs || !maxScales) {
@@ -1543,19 +1552,49 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
 
         const m = view.viewProjection;
         const w = view.worldTransform;
+        // modelView = view × world（列主序）：引擎渲染高斯用的就是它（gsplat uniform.viewMatrix），
+        // 椭圆判定必须同源 —— ⚠️ 2026-10-25（用户真实模型绕 X 转 90° 后"空白框选选中远处高斯"）：
+        // 之前直接传世界系 viewMatrix，**实体旋转被完全忽略**，细长雾高斯的椭圆朝向/形状全错。
+        const mv = new Array(16).fill(0);
+        for (let c2 = 0; c2 < 4; c2++) {
+            for (let r = 0; r < 4; r++) {
+                let acc = 0;
+                for (let k = 0; k < 4; k++) {
+                    acc += view.viewMatrix[k * 4 + r] * w[c2 * 4 + k];
+                }
+                mv[c2 * 4 + r] = acc;
+            }
+        }
 
-        const hits: EllipseHit[] = [];   // 点击点落在 2σ 投影椭圆**内**（点在环内 —— 规则 ②）
-        const rims: EllipseHit[] = [];   // 只擦到环带外沿（点在椭圆外，但贴近 ≤1.15σ）
-        // 环带画在 2σ 上、宽度 = max(4% 半径, 3.2px)；1.15σ 容差刚好覆盖环带外沿 + 抗锯齿像素。
-        const RIM_LIMIT = 1.15;
-        // 圆形预筛放宽系数：椭球任何方向都不会超出 2σ(最大轴) 的圆
-        const PRE_LIMIT = 1.2;
+        // 命中 = 点击点落在 2σ 投影椭圆内（nrm ≤ 1），**不分核心/环线/中间透明区**（2026-10-25
+        // 用户明确："只要在最近的高斯环的边界内点击，就选中它，不穿透"）。"最近" = 中心深度最前
+        // （= 渲染 id pass 的逐像素前表面），所以下面统一收集命中、按深度升序取最前即可。
+        // 环外（nrm > 1）一律不选。
+        const hits: EllipseHit[] = [];   // 点击点落在 2σ 投影椭圆内的全部命中（nrm ≤ 1）
+        const PRE_LIMIT = 1.5;   // 2σ 最大轴圆 × 1.5 > 2√2σ（√2≈1.414），保证预筛不漏判定椭圆
 
         // 视口尺寸（来自 view；探针与编辑态都走这里）
         const W = view.width;
         const H = view.height;
         const cw0 = [0, 0];
-        const cw1 = [0, 0];
+        // ===== 前表面深度口径（2026-10-26 用户要求："只选取最靠近摄像机的高斯，被遮挡的不选"）=====
+        // 排序键从"高斯中心深度"改成"**该像素处的前表面深度**"（射线 × 2σ 椭球面求交）：
+        // 眼睛看到的是最前面的表面，不是中心。对沿视线延伸的大高斯（雾、斜向地面），
+        // 中心深度与前表面深度能差很远 —— 用中心深度排就会出现"点上面选中下面"。
+        // 命中判定仍用 2D 投影椭圆（splat-ellipse2d.ts），这里只负责深度口径。
+        const wInv = new Float64Array(9);
+        // ⚠️ worldTransform 是**列主序**（data[c*4+r] = M[r][c]）⇒ 左上 3×3 按**行主序**取出：
+        //    第 r 行 = (data[r], data[4+r], data[8+r])。直接取 data[0..8] 会把行/列搞反，
+        //    实体带缩放时逆矩阵就错了（前表面深度算错 ⇒ 选错层）。
+        if (!invert3x3([w[0], w[4], w[8], w[1], w[5], w[9], w[2], w[6], w[10]], wInv)) {
+            wInv.set([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        }
+        const rayDir = new Float64Array(3);
+        pixelRayDirection(view.viewMatrix, view.proj00, W, H, click.x, click.y, rayDir);
+        const dzRate = viewDepthRate(view.viewMatrix, rayDir[0], rayDir[1], rayDir[2]);
+        const camX = view.cameraPosition.x;
+        const camY = view.cameraPosition.y;
+        const camZ = view.cameraPosition.z;
         // 世界点 → 屏幕像素（用 view 的合并矩阵 m，口径与渲染一致）
         const proj2d = (px: number, py: number, pz: number, out: number[]) => {
             const cw = m[3] * px + m[7] * py + m[11] * pz + m[15];
@@ -1576,14 +1615,27 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
             const py = w[1] * lx + w[5] * ly + w[9] * lz + w[13];
             const pz = w[2] * lx + w[6] * ly + w[10] * lz + w[14];
             const cw = m[3] * px + m[7] * py + m[11] * pz + m[15];
-            if (cw <= near) {
+            // ⚠️ 2026-10-24（用户录屏"框塔 0 选中"的同源排查）：cw 贴着 near 的高斯是**采集垃圾**
+            // （糊在镜头上的贴脸高斯）—— 透视投影数值发散（中心能投到屏外十几万像素），渲染端
+            // GPU 会把 near 前的部分 clip 成碎片，CPU 数学无法复刻它的实际可见区域。这类高斯
+            // 在真值口径下会以"cw 最小"统治任意框的"最前表面"，把整个判定搅乱。排除。
+            if (cw <= near || cw < Math.max(near, 0.01) * 5) {
                 continue;
             }
             if (!proj2d(px, py, pz, cw0)) {
                 continue;
             }
-            // 圆形预筛（O(1)）：2σ 最大轴圆的距离
-            const rPx = maxScales[i] * focalPx / cw;
+            // 罩屏幕布排除（2026-10-24 用户录屏"点天空选中黑雾"的根治）：中心远离视口
+            // 超过 1.2 倍对角线（合法盖框大球中心屏外 ≤1 倍视口，不受影响）、而投影椭圆罩屏几十倍的高斯，是采集时糊在相机位置的垃圾层
+            // （黑天空/雾幕）—— 它们不是视觉实体，渲染 pick pass 里也统治一切。合法的
+            // "盖住框的大球"（语义 A）中心屏外通常在 1 倍视口内，不受影响。
+            const diag3 = 1.2 * Math.hypot(W, H);
+            if (cw0[0] < -diag3 || cw0[0] > W + diag3 || cw0[1] < -diag3 || cw0[1] > H + diag3) {
+                continue;
+            }
+            // 圆形预筛（O(1)）：半径 = 2√2σ × 三轴模长（椭圆长轴的精确上界，不漏三轴叠加）
+            const ea = Math.exp(s0[i]), eb = Math.exp(s1[i]), ec = Math.exp(s2[i]);
+            const rPx = 2 * Math.SQRT2 * Math.sqrt(ea * ea + eb * eb + ec * ec) * focalPx / cw;
             const ddx0 = cw0[0] - click.x;
             const ddy0 = cw0[1] - click.y;
             const dist2 = ddx0 * ddx0 + ddy0 * ddy0;
@@ -1592,90 +1644,55 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                 continue;
             }
             if (!hasCovariance) {
-                // 没有旋转/缩放列（异常数据）：退回圆形判定
+                // 没有旋转/缩放列（异常数据）：退回圆形判定（外椭圆整体）
                 if (dist2 <= rPx * rPx) {
-                    hits.push({ id: i, t: cw, depth: cw, tier: 'ellipse', ratio: Math.sqrt(dist2) / rPx });
+                    hits.push({ id: i, t: cw, depth: cw, tier: 'ellipse', ratio: Math.sqrt(dist2 / (rPx * rPx)) });
                 }
                 continue;
             }
-            // ===== 2D 投影椭圆（与渲染画环完全同源）=====
-            // 把三条主轴（2σ 世界长度）投影成屏幕向量 vₖ，协方差 C = Σ vₖvₖᵀ（2×2），
-            // 特征分解得长短半轴 rA/rB 与方向（次轴钳 0.5px —— 视觉上就是 1px 宽的线段）。
-            // 判"点击点落在椭圆内（或贴近 ≤ RIM_LIMIT）"。
-            // ⚠️ 2026-10-24：这是"一切基于视觉"的统一 —— 与框选的 selectVisibleCover、
-            // 与渲染画出来的环（srRingUV 的 2σ 等值面）逐项同源，不再用"射线 vs 3D 椭球"
-            // （后者在透视下与 2D 投影椭圆对深度方向扁的高斯有偏差）。
-            let qw = r0[i], qx = r1[i], qy = r2[i], qz = r3[i];
-            const qn = Math.hypot(qw, qx, qy, qz) || 1;
-            qw /= qn; qx /= qn; qy /= qn; qz /= qn;
-            let cxx = 0, cxy = 0, cyy = 0, ok = true;
-            const sc = [2 * Math.exp(s0[i]), 2 * Math.exp(s1[i]), 2 * Math.exp(s2[i])];
-            const basis = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-            for (let k = 0; k < 3; k++) {
-                const b0 = basis[k];
-                const tx = 2 * (qy * b0[2] - qz * b0[1]);
-                const ty = 2 * (qz * b0[0] - qx * b0[2]);
-                const tz = 2 * (qx * b0[1] - qy * b0[0]);
-                const dxw = b0[0] + qw * tx + (qy * tz - qz * ty);
-                const dyw = b0[1] + qw * ty + (qz * tx - qx * tz);
-                const dzw = b0[2] + qw * tz + (qx * ty - qy * tx);
-                if (!proj2d(px + dxw * sc[k], py + dyw * sc[k], pz + dzw * sc[k], cw1)) {
-                    ok = false;
-                    break;
-                }
-                const vx = cw1[0] - cw0[0];
-                const vy = cw1[1] - cw0[1];
-                cxx += vx * vx;
-                cxy += vx * vy;
-                cyy += vy * vy;
-            }
-            if (!ok) {
+            // ===== 2D 投影椭圆（**逐字复刻引擎雅可比法** —— 渲染画多大，判定就多大）=====
+            // ⚠️ 2026-10-25（用户录屏"框选天空黑区，选中完全不相交的大雾高斯"）：旧实现用
+            // "3 主轴端点精确投影"累积协方差 —— 对深度方向延伸的大高斯，端点视深变化大、透视
+            // 非线性，端点投影飞出几百像素，CPU 椭圆远大于渲染环（框在渲染环外 70px 仍命中）。
+            // 渲染端用的是**中心处一阶雅可比**（compute-gsplat-common / gsplatCorner），判定必须
+            // 逐字同源。见 splat-ellipse2d.ts 顶部说明。
+            const ell = computeSplatEllipse2D(
+                mv, view.proj00, W, H,
+                r0[i], r1[i], r2[i], r3[i],
+                s0[i], s1[i], s2[i],
+                lx, ly, lz,   // ⚠️ 实体**局部**坐标（mv 已含实体变换）
+                op ? 1 / (1 + Math.exp(-op[i])) : null
+            );
+            if (!ell.ok) {
                 continue;
             }
-            const tr = cxx + cyy;
-            const dif = Math.sqrt(Math.max(0, (cxx - cyy) * (cxx - cyy) / 4 + cxy * cxy));
-            const l1 = tr / 2 + dif;
-            const l2 = tr / 2 - dif;
-            let ax1: number;
-            let ay1: number;
-            if (Math.abs(cxy) > 1e-12) {
-                ax1 = l1 - cyy;
-                ay1 = cxy;
-            } else if (cxx >= cyy) {
-                ax1 = 1;
-                ay1 = 0;
-            } else {
-                ax1 = 0;
-                ay1 = 1;
-            }
-            const an = Math.hypot(ax1, ay1) || 1;
-            ax1 /= an;
-            ay1 /= an;
-            const rA = Math.max(Math.sqrt(Math.max(l1, 0)), 1e-3);
-            const rB = Math.max(Math.sqrt(Math.max(l2, 0)), 0.5);   // 薄椭圆：至少半像素宽
-            const bx1 = -ay1;
-            const by1 = ax1;
-            const u = (ddx0 * ax1 + ddy0 * ay1) / rA;
-            const vv = (ddx0 * bx1 + ddy0 * by1) / rB;
-            const nrm = u * u + vv * vv;   // 相对 2σ 椭圆（rA 方向）的归一化距离平方
+            const bx1 = ell.dirY;
+            const by1 = -ell.dirX;
+            const u = (ddx0 * ell.dirX + ddy0 * ell.dirY) / ell.rA;
+            const vv = (ddx0 * bx1 + ddy0 * by1) / ell.rB;
+            const nrm = u * u + vv * vv;   // 相对环（2√2σ 椭圆）的归一化距离平方 = 渲染的 A
+            // 命中 = nrm ≤ 1（点在 2σ 椭圆内，覆盖"环的边界内"整块），环外（nrm>1）一律不选。
             if (nrm <= 1) {
-                hits.push({ id: i, t: cw, depth: cw, tier: 'ellipse', ratio: Math.sqrt(nrm) });
-            } else if (nrm <= RIM_LIMIT * RIM_LIMIT) {
-                rims.push({ id: i, t: cw, depth: cw, tier: 'rim', ratio: Math.sqrt(nrm) });
+                // 深度 = 前表面深度（射线 × 2σ 椭球面求交）；无交（透视极端）时退回中心深度。
+                const sg0 = Math.exp(s0[i]), sg1 = Math.exp(s1[i]), sg2 = Math.exp(s2[i]);
+                const tFront = splatFrontDistance(
+                    rayDir[0], rayDir[1], rayDir[2],
+                    camX - px, camY - py, camZ - pz,
+                    wInv,
+                    r0[i], r1[i], r2[i], r3[i],
+                    1 / sg0, 1 / sg1, 1 / sg2
+                );
+                const depth = tFront >= 0 ? cw + tFront * dzRate : cw;
+                hits.push({ id: i, t: depth, depth, tier: 'ellipse', ratio: Math.sqrt(nrm) });
             }
         }
-        // 规则 ①：**最近的先选中**，按**中心深度**（clip.w）升序。
-        // ⚠️ 2026-10-23（用户录屏"近处的高斯选中靠运气"）：不能按"射线进入 2σ 面的距离 t"排 ——
-        // 巨大半透明背景高斯的 2σ 体积朝相机伸很长、t 最小，会抢走地面点击。按中心深度排：
-        // 近的物体中心近、先选中；远方巨高斯中心远、排最后。
-        // ⚠️ 2026-10-24（用户"一切基于视觉"）：hits（环内 ratio≤1）与 rims（环带 1<ratio≤1.15）
-        // **必须合并**再排，不能 hits 非空就丢 rims —— 否则"离相机最近的高斯恰好落在环带外沿
-        // （ratio 1.0~1.15）"时会被整批丢掉，用户点它却没反应（探针 (485,206)：最近 #68557
-        // ratio=1.096 属于 rims，旧逻辑 hits 非空 ⇒ 丢了它）。
+        // 规则 ①：**最靠近摄像机的先选中** —— 排序键是**前表面深度**（视深度 w，越小越近）。
+        // ⚠️ 2026-10-23 曾改成"按中心深度排"，2026-10-26 用户要求"只选取最靠近摄像机的高斯、
+        // 被遮挡的不被选中"后改回前表面口径：中心深度 ≠ 眼睛看到的前表面（沿视线延伸的大高斯
+        // 差很远），按中心排会出现"点上面选中下面"。
         const byDepth = (p: EllipseHit, q: EllipseHit) => p.depth - q.depth;
-        const all = hits.length ? hits.concat(rims) : rims;
-        all.sort(byDepth);
-        return all;
+        hits.sort(byDepth);
+        return hits;
     };
 
     // run a screen gesture: capture the pose, build one op per splat, hand them to history
@@ -1760,7 +1777,9 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                     // 矩形框选改走 **footprint** 版拾取 —— 统一通路的 id 拾取是 CPU 版、只按
                     // **中心点 + 3×3** 判覆盖（cpu-pick.ts 头注写明的已知简化），大高斯的中心常在
                     // 框外，于是整片漏掉。footprint 版额外收"投影椭圆与框相交"的高斯。
-                    // 套索**不**走这条：它的 bounds 只是外接矩形，按外接框收覆盖会明显过选。
+                    // ⚠️ 2026-10-24：套索/多边形（alpha）也改走 footprint，但传 `region.contains`
+                    // 作精确笔迹判定 —— 否则它们走 pickRect（中心点+3×3）会漏"中心在圈外、椭圆
+                    // 却盖住圈内"的大高斯（"另一台电脑大面积无法选中"的套索半边）。
                     const toNorm = () => ({
                         x: bounds.x0 / pose.width,
                         y: bounds.y0 / pose.height,
@@ -1770,7 +1789,9 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                     const n0 = toNorm();
                     const pick = await phase('ringsPick', () => (spec.kind === 'rect' ?
                         scene.camera.pickRectFootprint(n0.x, n0.y, n0.w, n0.h) :
-                        scene.camera.pickRect(n0.x, n0.y, n0.w, n0.h)));
+                        spec.kind === 'alpha' ?
+                            scene.camera.pickRectFootprint(n0.x, n0.y, n0.w, n0.h, region.contains) :
+                            scene.camera.pickRect(n0.x, n0.y, n0.w, n0.h)));
                     const picked = new Set<number>();
                     for (let i = 0; i < pick.length; i++) {
                         picked.add(pick[i]);
@@ -1811,20 +1832,13 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
             });
         }
 
-        // 环模式单击：按"点击落在 2σ 投影椭圆内"精确选中（点击环内**任一点**都算，不必是环沿）。
+        // 环模式单击：**点击点落在哪个高斯的 2σ 投影椭圆内，取中心深度最前的那个**。
         //
-        // ⚠️ 2026-10-22 第二次修正（用户报"近处的大高斯球点环内选不中，只有点环才行"）：
-        // 不要用"这个像素附近的 id 集合"限制候选 —— id 拾取每像素/每中心只记一个，
-        // 大而近的高斯中心往往离点击点很远、不在集合里，于是它们在环内的点击全部落空。
-        // 这里改为**全量按足迹判定**（O(n) 一趟，本来就是这个成本）。
-        //
-        // ⚠️ 2026-10-22 第三次修正（用户三条规则）：取哪一个是**按深度**决定的，不再按"最居中"。
-        //   · set / intersect（普通单击）→ 取最近的一个（规则 ①：近处的永远先被选中）；
-        //   · add（加选，Shift 或工具栏加选）→ 取"还没被选中的最近一个" ⇒ 在同一点连点会**由近及远
-        //     依次**选上去（规则 ③）；点在不同位置时各自取该处最近的，与普通加选一致；
-        //   · remove（减选）→ 取"已被选中的最近一个"。
-        // 命中列表为空时**清空**本手势掩码（下面回退档接手），否则会残留点周围 7×7 的解析掩码 ——
-        // 那会变成"点空白处却选了一小片"，与"只选最近的"直觉冲突。
+        // 这就是 SuperSplat GPU id 拾取的语义等价物：SuperSplat 把每个高斯的 2σ 投影椭圆
+        // 栅格化到像素、每像素留最前 id，所以"点哪儿选哪儿最前那个" —— 不需要中心点离点击近。
+        // unified 通路给不出逐高斯 id（探针 64 已证伪），所以这里用主线程的椭圆判定
+        // （ellipsePickAll：3 主轴投影 → 2×2 协方差 → 特征分解 → 判点击点落在椭圆内）替代。
+        // 取**中心深度最前**的一个（与 id 拾取"最前表面"同义）；点空白处 = 没有椭圆覆盖 = 不选。
         if (spec.kind === 'point' && events.invoke('camera.mode') === 'rings' && entries.length) {
             const cam = scene.camera;
             const proj = cam.camera.projectionMatrix.data;
@@ -1834,14 +1848,14 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                 const picks = ellipsePickAll(
                     entry.splat, entry.view, focalPx, near, { x: spec.x, y: spec.y }
                 );
-                // 先清空本手势掩码：环模式下"点哪儿选哪个"完全由上面的几何判定说了算
+                // 先清空本手势掩码，下面完全由椭圆判定决定
                 entry.hit.fill(0);
                 entry.managed.fill(0);
                 if (picks.length) {
                     const pre = entry.preMask;
-                    let chosen = picks[0];
+                    let chosen = picks[0];   // 已按中心深度升序，最前在首位
+                    // 对齐 SuperSplat 的 pickOp 语义：add 跳过已选中/锁定的、remove 只取已选中的。
                     if (opKind === 'add' && pre) {
-                        // 规则 ③：加选时跳过已选中的，由近及远往下走
                         for (const p of picks) {
                             if (pre[p.id] === 0) {
                                 chosen = p;
@@ -1858,13 +1872,7 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                     }
                     entry.hit[chosen.id] = 255;
                     entry.managed[chosen.id] = 1;
-                    // 排障钩子（默认关）：看这一趟到底把谁当成候选、按什么深度排
-                    if ((globalThis as any).__RINGS_PICK_DEBUG__) {
-                        console.log(`[v3] rings pick top(${picks.length}): ${
-                            picks.slice(0, 5).map(pp => `#${pp.id}@d${pp.depth.toFixed(4)}/t${pp.t.toFixed(4)}`).join(', ')}`);
-                        (globalThis as any).__LAST_RING_PICKS__ = picks.map(pp => ({ id: pp.id, depth: pp.depth, tier: pp.tier }));
-                    }
-                    console.log(`[v3] rings ellipse pick (${chosen.tier}): #${chosen.id} / ${picks.length} 命中 @ t=${chosen.t.toFixed(3)} 中心深度=${chosen.depth.toFixed(3)}`);
+                    console.log(`[v3] rings ellipse pick (${chosen.tier}): #${chosen.id} / ${picks.length} 命中 @ 深度=${chosen.depth.toFixed(3)}`);
                 }
                 for (let i = 0; i < entry.preMask.length; i++) {
                     if (entry.preMask[i] !== 0) {

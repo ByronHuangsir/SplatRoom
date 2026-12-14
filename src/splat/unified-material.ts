@@ -36,7 +36,7 @@
  *   片元（每像素）：高光 → 阴影 → 对比 → 逐通道 HSL
  * 仍未迁移：几何/状态（变换调色板、选区、裁剪盒、特效、环选）—— 那些要 per-splat 的 varyings。
  */
-import { ShaderChunks, SHADERLANGUAGE_WGSL } from 'playcanvas';
+import { PIXELFORMAT_R32U, ShaderChunks, SHADERLANGUAGE_WGSL } from 'playcanvas';
 
 import { applySplatColorParamsCached, createSplatColorParams, type SplatColorParams } from './color-params';
 import { MaterialParamCache } from './material-param-cache';
@@ -690,6 +690,39 @@ export function ensureUnifiedWorkBuffer(scene: any, force = false): boolean {
 }
 
 /**
+ * 打开 unified 通路的 **GPU id 拾取**前置条件（SuperSplat 同款）。
+ *
+ * 三步缺一不可：
+ *   ① `scene.app.scene.gsplat.enableIds = true` —— 引擎在**work buffer 的格式**里声明 pcId 流；
+ *      引擎 `gsplat-quad-renderer._updateIdDefines()` 随后会打开 `GSPLAT_UNIFIED_ID` /
+ *      `PICK_CUSTOM_ID` define ⇒ 我们的片元在 PICK_PASS 里写 vPickId（= pcId 流的值）。
+ *   ② 资源侧补一条 pcId 流并填 `[0..numSplats)`（`ensureUnifiedPickIds`，见那里的注释）——
+ *      work buffer 的 pcId 内容靠"从资源流拷过去"，资源没有就永远是空的（探针 64 的死路）。
+ *   ③ 强制 work buffer 全量重建（`world.invalidate({ workBuffer: true })`）—— 否则投影器读到的
+ *      还是旧缓冲。
+ *
+ * @returns 三步都做到了才返回 true
+ */
+export function enableUnifiedGpuIdPicking(scene: any, splat: any): boolean {
+    const engineScene = scene?.app?.scene;
+    const gsplat = engineScene?.gsplat;
+    if (!gsplat) {
+        return false;
+    }
+    try {
+        if (!gsplat.enableIds) {
+            gsplat.enableIds = true;
+        }
+    } catch {
+        return false;
+    }
+    if (!ensureUnifiedPickIds(scene, splat)) {
+        return false;
+    }
+    return ensureUnifiedWorkBuffer(scene, true);
+}
+
+/**
  * 把 unified 通路的 **`pcId` 流填成 `[0..numSplats)`** —— GPU 逐 splat 拾取的最后一块。
  *
  * 为什么需要（这一条是量出来的，不是猜的，见 `docs/进度存档.md` 的探针 61~63）：
@@ -723,11 +756,18 @@ export function ensureUnifiedPickIds(scene: any, splat: any): boolean {
     if (!streams?.getTexture) {
         return false;
     }
-    // enableIds 打开后 pcId 才出现在格式里，流的纹理要跟格式对齐一次
+    // ⚠️ 2026-10-27（探针 verify-unified-pcid）：**资源侧也要声明 pcId 流**。
+    //   探针 64 当年的结论"资源里没有 pcId 流 ⇒ 永远为空"只查了 `resource.format.getStream('pcId')`
+    //   （false），没试过**自己加**：`gsplat-format.addExtraStreams()` 是公开 API，而
+    //   `resourceStreams` getter 会把 extraStreams 纳入资源流清单 ⇒ 加了就有纹理可写。
+    //   实测：addExtraStreams 后 `resource.format.getStream('pcId')` = true、
+    //   `streams.getTexture('pcId')` 出现（长度 = numSplats + 25）⇒ **探针 64 的死路被突破**。
     try {
-        resource.syncWithFormat?.();
+        if (!resource.format?.getStream?.('pcId') && typeof resource.format?.addExtraStreams === 'function') {
+            resource.format.addExtraStreams([{ name: 'pcId', format: PIXELFORMAT_R32U }]);
+        }
     } catch {
-        /* 对齐失败就按"这张流还没准备好"处理 */
+        /* 加流失败就按"这张流还没准备好"处理 */
     }
     const texture = streams.getTexture('pcId');
     if (!texture?.lock) {

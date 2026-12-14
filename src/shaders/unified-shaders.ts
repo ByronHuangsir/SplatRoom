@@ -949,7 +949,13 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
     }
 
     #ifdef PICK_PASS
-        if (alpha < half(uniform.alphaClip)) {
+        // ⚠️ 2026-10-27（对齐 SuperSplat 3.3.0 的 id pass 语义）：
+        //   SuperSplat 的 id pass **只有** radius > 1 一道 discard，**没有 alpha 阈值**
+        //   （见 supersplat-3.3.0/src/shaders/projected-splat-shader.ts 的 PICK_PASS 分支）。
+        //   ⇒ 淡高斯/雾的**环**同样写 id，点得到；这才叫"所见即所得"。
+        //   我们自己那条（srPickMode > 0.5，写高斯行号）按 SuperSplat 口径放开 alpha 阈值；
+        //   引擎那条（vPickId / GSPLAT_UNIFIED_ID）仍保留 alphaClip（它是给 placement id 用的）。
+        if (uniform.srPickMode < 0.5 && alpha < half(uniform.alphaClip)) {
             discard;
         }
         // **我们的逐 splat 拾取**（srPickMode = 1）：写高斯**行号**，编码与 picker.readIds 的解码一致。
@@ -1103,12 +1109,14 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
             a = a * 0.4;
         }
         // ===== 环模式：高斯填充 + 边界环带（supersplat 的 rings 口径）=====
-        // 内部（A < 1-带宽）保持高斯填充不变；环带（A ∈ [1-带宽, 1]）用固定 0.6 覆盖填充。
+        // 内部（A < 1-带宽）保持高斯填充不变；环带（A ∈ [1-带宽, 1]）覆盖填充。
         // 关键：line 946 的 alphaClip 丢弃已为环模式让路（见那里），否则 A→1 处高斯自身
         // alpha≈0 会把环带外沿整段剪掉 —— 那是"环太细/不清楚"的根因。
+        // ⚠️ 2026-10-24 用户明确：环模式的意义就是看清"视觉上不明显的雾"，所以雾的环
+        // 必须显示（固定 0.6，不随 opacity 淡出）。拾取语义改为"核心 ∪ 环线"（见编辑器）。
         if (uniform.srRingSize > 0.0) {
             if (A >= half(1.0) - half(srRingUV)) {
-                a = 0.6;
+                a = 0.6;   // 环带固定亮度：雾也要显示环（环模式的意义就是看清雾的边界）
             }
         }
         output.color = vec4f(c * a, a);

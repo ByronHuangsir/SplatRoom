@@ -1242,9 +1242,11 @@ class Camera extends Element {
      * 环模式框选专用：除了每像素最前表面，还收"**投影椭圆与矩形相交**"的高斯
      * （中心在框外、却盖住框的大高斯 —— 只按中心点判会整片漏掉，用户报障）。
      * 返回去重后的 id 列表；主线程/worker 都走同一份 `cpu-pick.ts`。
+     * `region` 可选：套索/多边形传 alpha 掩码判定（像素是否落在笔迹内），
+     * 让椭圆覆盖与可见性都按精确笔迹区域判，而不是按外接矩形（避免过选）。
      */
-    pickRectFootprint(x: number, y: number, width: number, height: number) {
-        return this.picker.readIdsFootprint(x, y, width, height);
+    pickRectFootprint(x: number, y: number, width: number, height: number, region?: (px: number, py: number) => boolean) {
+        return this.picker.readIdsFootprint(x, y, width, height, region);
     }
 
     // render the depth pass (front-most surface depth per pixel), used by the

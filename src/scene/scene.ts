@@ -1096,8 +1096,12 @@ class Scene {
             // ⚠️ 环**不再依赖「显示/隐藏 Splat」叠加层开关**（2026-10-02 用户反馈"环模式不显示边界"）：
             // 「Splat 模式 = 环」本身就该画出每个高斯的边界，叠加层只负责中心点那套。
             // 之前把两者绑在一起（照主线写法），只要叠加层是关的（持久化偏好/切过眼睛按钮），
-            // 环模式就什么都不显示。现在只要求"当前元素是选中元素 + 模式是 rings"。
-            ringSize: (isSelectedElement && this.events.invoke('camera.mode') === 'rings') ? 0.04 : 0,
+            // 环模式就什么都不显示。
+            // ⚠️ 2026-10-24（用户明确两点需求之一："透明的雾不显示环，那环模式就没有意义了"）：
+            // 环必须画在**每一个**高斯上（尤其未选中的雾），不能只画"选中元素"。unified 的材质是
+            // **按 layer 全局**的（srRingSize 对所有 splat 统一生效），所以条件里不能再有
+            // `isSelectedElement` —— 否则"刚开环模式、还没选中任何东西"时整个场景一个环都没有。
+            ringSize: (this.events.invoke('camera.mode') === 'rings') ? 0.04 : 0,
             // 中心点模式 = 「显示/隐藏 Splat」开关打开且模式是中心；点直径取 Splat 尺寸。
             // 与主线覆盖层一致（splat-overlay.ts:315）乘 devicePixelRatio：uniform 侧的
             // srAxis 是渲染目标（设备像素）里的屏幕半轴，centersSize 也必须用设备像素，

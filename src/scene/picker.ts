@@ -16,6 +16,9 @@ import { Scene } from './scene';
 import { cpuPickNearest, cpuPickRect } from '../splat/cpu-pick';
 import { preparePickRadius, workerPickDepths, workerPickNearest, workerPickRect, type WorkerPickCommon } from '../splat/selection-worker-client';
 import { Splat } from '../splat/splat';
+import { computeSplatEllipse2D } from '../splat/splat-ellipse2d';
+import { invert3x3, pixelRayDirection, splatFrontDistance, viewDepthRate } from '../splat/splat-front-depth';
+import { enableUnifiedGpuIdPicking } from '../splat/unified-material';
 
 const idClearColor = new Color(1, 1, 1, 1);
 const depthClearColor = new Color(0, 0, 0, 1);
@@ -330,15 +333,18 @@ class Picker {
         const out = new Float32Array(n);
         for (let i = 0; i < n; i++) {
             const a = s0[i], b = s1[i], c = s2[i];
-            const mx = a > b ? (a > c ? a : c) : (b > c ? b : c);
-            out[i] = 2 * Math.exp(mx);
+            // 2√2σ × 三轴模长（√(σ₀²+σ₁²+σ₂²)）= 投影椭圆长轴的**精确上界**。
+            // ⚠️ 不能用 2√2σ 最大轴：协方差特征值 λ1 可大于单轴 σ_max²（三轴在屏幕上投影叠加），
+            // 极扁/斜向高斯的椭圆长轴会超过"最大轴圆"，候选预筛按圆判会漏掉它们（框选漏 56 的根因）。
+            const ea = Math.exp(a), eb = Math.exp(b), ec = Math.exp(c);
+            out[i] = 2 * Math.SQRT2 * Math.sqrt(ea * ea + eb * eb + ec * ec);
         }
         this.radiusCache.set(s0, out);
         return out;
     }
 
 
-    async readIdsFootprint(x: number, y: number, width: number, height: number): Promise<number[]> {
+    async readIdsFootprint(x: number, y: number, width: number, height: number, region?: (px: number, py: number) => boolean): Promise<number[]> {
         if ((globalThis as any).__SPLATROOM_UNIFIED__ === true) {
             const r = await this.readIdsCpu(x, y, width, height, true);
             // 覆盖与可见性都用**真椭圆**在主线程定（见 selectVisibleCover 的说明）。
@@ -346,7 +352,7 @@ class Picker {
             // 按圆判会把椭圆完全在框外的也收进来（用户 2026-10-23 录屏：空白处框选，
             // 右下角的大高斯被选中）。
             const cover = r.cover && r.cover.length ? Array.from(r.cover) : [];
-            return this.selectVisibleCover(this.cpuPickSplat, cover, x, y, width, height);
+            return this.selectVisibleCover(this.cpuPickSplat, cover, x, y, width, height, region);
         }
         // 主线（WebGL2）：GPU 拾取本来就把椭圆栅格化，直接去重即可
         const ids = await this.readIds(x, y, width, height);
@@ -379,7 +385,8 @@ class Picker {
         x: number,
         y: number,
         width: number,
-        height: number
+        height: number,
+        region?: (px: number, py: number) => boolean
     ): number[] {
         if (!splat || !candidates.length) {
             return [];
@@ -396,6 +403,8 @@ class Picker {
         const s0 = data?.getProp?.('scale_0') as Float32Array | null;
         const s1 = data?.getProp?.('scale_1') as Float32Array | null;
         const s2 = data?.getProp?.('scale_2') as Float32Array | null;
+        // ⚠️ opacity 列是 pre-sigmoid logit：minContribution 剔除（渲染不画 ⇒ 拾取不认）需要它
+        const op = data?.getProp?.('opacity') as Float32Array | null;
         if (!xs || !ys || !zs) {
             return [];
         }
@@ -420,6 +429,19 @@ class Picker {
                     acc += p[k * 4 + r] * v[c2 * 4 + k];
                 }
                 m[c2 * 4 + r] = acc;
+            }
+        }
+        // modelView = view × world：引擎渲染高斯用它，椭圆判定必须同源。
+        // ⚠️ 2026-10-25（用户真实模型绕 X 转 90° 后"空白框选选中远处高斯"）：之前直接传
+        // 世界系 viewMatrix，**实体旋转被完全忽略**，细长雾高斯的椭圆朝向/形状全错。
+        const mv = new Array(16).fill(0);
+        for (let c2 = 0; c2 < 4; c2++) {
+            for (let r = 0; r < 4; r++) {
+                let acc = 0;
+                for (let k = 0; k < 4; k++) {
+                    acc += v[k * 4 + r] * w[c2 * 4 + k];
+                }
+                mv[c2 * 4 + r] = acc;
             }
         }
         const px0 = Math.max(0, Math.floor(x * tw));
@@ -449,6 +471,21 @@ class Picker {
         };
         const center = [0, 0];
         const probe = [0, 0];
+        // ===== 前表面深度口径（2026-10-26 用户要求："框内只选取靠近摄像机的所有被框选的高斯球"）=====
+        // z-buffer 的深度键从"高斯中心深度"改成"**该候选中心像素处的前表面深度**"
+        // （射线 × 2σ 椭球面求交，见 splat-front-depth.ts）。眼睛看到的是最前面的表面，
+        // 不是中心 —— 对沿视线延伸的大高斯两者差很远，用中心排会穿透/选错层。
+        const wInv = new Float64Array(9);
+        // ⚠️ worldTransform 是列主序（data[c*4+r] = M[r][c]）⇒ 左上 3×3 按行主序取：
+        //    第 r 行 = (data[r], data[4+r], data[8+r])。取 data[0..8] 会把行列搞反，
+        //    实体带缩放时前表面深度算错 ⇒ 选错层。
+        if (!invert3x3([w[0], w[4], w[8], w[1], w[5], w[9], w[2], w[6], w[10]], wInv)) {
+            wInv.set([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        }
+        const camPos = (camera as any).mainCamera?.getPosition ?
+            (camera as any).mainCamera.getPosition() :
+            (camera as any).camera?.entity?.getPosition?.();
+        const rayDir = new Float64Array(3);
         let kept = 0;
         for (let ci = 0; ci < m2; ci++) {
             const id = candidates[ci];
@@ -462,56 +499,39 @@ class Picker {
             if (!project(wx, wy, wz, center)) {
                 continue;
             }
-            let qw = r0[id], qx = r1[id], qy = r2[id], qz = r3[id];
-            const qn = Math.hypot(qw, qx, qy, qz) || 1;
-            qw /= qn; qx /= qn; qy /= qn; qz /= qn;
-            let cxx = 0, cxy = 0, cyy = 0, ok = true;
-            const sc = [2 * Math.exp(s0[id]), 2 * Math.exp(s1[id]), 2 * Math.exp(s2[id])];
-            const basis = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-            for (let k = 0; k < 3; k++) {
-                const b0 = basis[k];
-                const tx = 2 * (qy * b0[2] - qz * b0[1]);
-                const ty = 2 * (qz * b0[0] - qx * b0[2]);
-                const tz = 2 * (qx * b0[1] - qy * b0[0]);
-                const dx = b0[0] + qw * tx + (qy * tz - qz * ty);
-                const dy = b0[1] + qw * ty + (qz * tx - qx * tz);
-                const dz = b0[2] + qw * tz + (qx * ty - qy * tx);
-                if (!project(wx + dx * sc[k], wy + dy * sc[k], wz + dz * sc[k], probe)) {
-                    ok = false;
-                    break;
-                }
-                const vx = probe[0] - center[0];
-                const vy = probe[1] - center[1];
-                cxx += vx * vx;
-                cxy += vx * vy;
-                cyy += vy * vy;
-            }
-            if (!ok) {
+            // 贴脸退化高斯排除（与 ellipsePickAll 同口径）：cw 贴着 near 的采集垃圾，
+            // 投影数值发散、GPU 端也被 clip 成碎片，CPU 无法复刻其可见区域
+            const cwC = m[3] * wx + m[7] * wy + m[11] * wz + m[15];
+            if (cwC < Math.max(near, 0.01) * 5) {
                 continue;
             }
-            const tr = cxx + cyy;
-            const dif = Math.sqrt(Math.max(0, (cxx - cyy) * (cxx - cyy) / 4 + cxy * cxy));
-            const l1 = tr / 2 + dif;
-            const l2 = tr / 2 - dif;
-            let ax1: number;
-            let ay1: number;
-            if (Math.abs(cxy) > 1e-12) {
-                ax1 = l1 - cyy;
-                ay1 = cxy;
-            } else if (cxx >= cyy) {
-                ax1 = 1;
-                ay1 = 0;
-            } else {
-                ax1 = 0;
-                ay1 = 1;
+            // 罩屏幕布排除（2026-10-24 用户录屏"点天空选中黑雾"的根治）：中心远离视口
+            // 超过 1.2 倍对角线（合法盖框大球中心屏外 ≤1 倍视口，不受影响）、而投影椭圆罩屏几十倍的高斯，是采集时糊在相机位置的垃圾层
+            // （黑天空/雾幕）—— 它们不是视觉实体，渲染 pick pass 里也统治一切。合法的
+            // "盖住框的大球"（语义 A）中心屏外通常在 1 倍视口内，不受影响。
+            const diag3 = 1.2 * Math.hypot(tw, th);
+            if (center[0] < -diag3 || center[0] > tw + diag3 || center[1] < -diag3 || center[1] > th + diag3) {
+                continue;
             }
-            const an = Math.hypot(ax1, ay1) || 1;
-            ax1 /= an;
-            ay1 /= an;
-            const rA = Math.max(Math.sqrt(Math.max(l1, 0)), 1e-3);
-            const rB = Math.max(Math.sqrt(Math.max(l2, 0)), 0.5);   // 薄椭圆：至少半像素宽
-            const bx1 = -ay1;
-            const by1 = ax1;
+            // ===== 2D 投影椭圆（**逐字复刻引擎雅可比法**，与 ellipsePickAll 同一实现）=====
+            // ⚠️ 2026-10-25：旧"3 主轴端点投影"对深度方向延伸的大高斯发散（CPU 椭圆远大于渲染环，
+            // 框选天空黑区却命中完全不相交的大雾高斯 —— 用户录屏）。必须与渲染逐字同源。
+            const ell = computeSplatEllipse2D(
+                mv, p[0], tw, th,
+                r0[id], r1[id], r2[id], r3[id],
+                s0[id], s1[id], s2[id],
+                lx, ly, lz,   // ⚠️ 实体**局部**坐标（mv 已含实体变换）
+                op ? 1 / (1 + Math.exp(-op[id])) : null
+            );
+            if (!ell.ok) {
+                continue;
+            }
+            const ax1 = ell.dirX;
+            const ay1 = ell.dirY;
+            const bx1 = ell.dirY;
+            const by1 = -ell.dirX;
+            const rA = ell.rA;
+            const rB = ell.rB;
             const o = ci * 8;
             geo[o] = center[0];
             geo[o + 1] = center[1];
@@ -522,18 +542,40 @@ class Picker {
             geo[o + 6] = rA;
             geo[o + 7] = rB;
             depth[ci] = (m[3] * wx + m[7] * wy + m[11] * wz + m[15]);
+            {
+                // 前表面深度（取代上面的中心深度作为 z-buffer 键）
+                const sg0 = Math.exp(s0[id]), sg1 = Math.exp(s1[id]), sg2 = Math.exp(s2[id]);
+                pixelRayDirection(v, p[0], tw, th, center[0], center[1], rayDir);
+                const dzRate = viewDepthRate(v, rayDir[0], rayDir[1], rayDir[2]);
+                const tFront = splatFrontDistance(
+                    rayDir[0], rayDir[1], rayDir[2],
+                    camPos.x - wx, camPos.y - wy, camPos.z - wz,
+                    wInv,
+                    r0[id], r1[id], r2[id], r3[id],
+                    1 / sg0, 1 / sg1, 1 / sg2
+                );
+                if (tFront >= 0) {
+                    depth[ci] += tFront * dzRate;
+                }
+            }
             const halfW = Math.abs(ax1) * rA + Math.abs(bx1) * rB;
             const halfH = Math.abs(ay1) * rA + Math.abs(by1) * rB;
             gBbox[ci * 4] = Math.max(0, Math.floor((center[0] - halfW - px0) / CELL));
             gBbox[ci * 4 + 1] = Math.min(gw - 1, Math.floor((center[0] + halfW - px0) / CELL));
             gBbox[ci * 4 + 2] = Math.max(0, Math.floor((center[1] - halfH - py0) / CELL));
             gBbox[ci * 4 + 3] = Math.min(gh - 1, Math.floor((center[1] + halfH - py0) / CELL));
-            // 铺：格子中心落在**椭圆**内才参与取 min
+            // 铺：整个 2σ 椭圆（nrm ≤ 1）参与 z-buffer 取 min —— 前表面语义（2026-10-25 用户：
+            // "最近的高斯环边界内框选必选，不穿透"）。被更近高斯挡住的（深度更大）自动被 min 压掉。
             for (let gy = gBbox[ci * 4 + 2]; gy <= gBbox[ci * 4 + 3]; gy++) {
                 const row = gy * gw;
                 for (let gx = gBbox[ci * 4]; gx <= gBbox[ci * 4 + 1]; gx++) {
-                    const dx = (gx + 0.5) * CELL + px0 - center[0];
-                    const dy = (gy + 0.5) * CELL + py0 - center[1];
+                    const gcx = (gx + 0.5) * CELL + px0;
+                    const gcy = (gy + 0.5) * CELL + py0;
+                    if (region && !region(gcx, gcy)) {
+                        continue;
+                    }
+                    const dx = gcx - center[0];
+                    const dy = gcy - center[1];
                     const u = (dx * ax1 + dy * ay1) / rA;
                     const vv = (dx * bx1 + dy * by1) / rB;
                     if (u * u + vv * vv > 1) {
@@ -547,7 +589,8 @@ class Picker {
             }
             kept++;
         }
-        // 选：在它覆盖的任一格里就是最近（±2% 容差，同一表面上相邻高斯的深度差远小于它）
+        // 选：前表面语义 —— 该高斯的 2σ 椭圆内存在一个格子，它在该格是**深度最前**
+        // （d ≤ cellMin×1.02，2% 容差吸收同格内深度接近的高斯），即"眼睛看到的最靠前"，不穿透。
         const keep: number[] = [];
         for (let ci = 0; ci < m2; ci++) {
             const o = ci * 8;
@@ -559,14 +602,17 @@ class Picker {
             for (let gy = gBbox[ci * 4 + 2]; gy <= gBbox[ci * 4 + 3] && !visible; gy++) {
                 const row = gy * gw;
                 for (let gx = gBbox[ci * 4]; gx <= gBbox[ci * 4 + 1]; gx++) {
-                    const dx = (gx + 0.5) * CELL + px0 - sx;
-                    const dy = (gy + 0.5) * CELL + py0 - sy;
-                    const u = (dx * ax1 + dy * ay1) / rA;
-                    const vv = (dx * bx1 + dy * by1) / rB;
-                    if (u * u + vv * vv > 1) {
+                    const gcx = (gx + 0.5) * CELL + px0;
+                    const gcy = (gy + 0.5) * CELL + py0;
+                    if (region && !region(gcx, gcy)) {
                         continue;
                     }
-                    if (d <= cellMin[row + gx] * 1.02) {
+                    const dx = gcx - sx;
+                    const dy = gcy - sy;
+                    const u = (dx * ax1 + dy * ay1) / rA;
+                    const vv = (dx * bx1 + dy * by1) / rB;
+                    const n2 = u * u + vv * vv;
+                    if (n2 <= 1 && d <= cellMin[row + gx] * 1.02) {
                         visible = true;
                         break;
                     }
@@ -705,9 +751,136 @@ class Picker {
     }
 
     // Read rectangle of splat IDs using normalized coordinates (0-1 range) (after prepareId)
+    /**
+     * unified 通路的 **GPU id 拾取**（SuperSplat 3.3.0 同款）。
+     *
+     * 为什么必须走 GPU（2026-10-27 读 SuperSplat 源码后的结论）：
+     *   SuperSplat 的拾取是"**渲染一遍 id 缓冲 + 读回**"，命中判定、遮挡、取最前全部由
+     *   GPU 完成（id pass 只 `radius > 1` 才 discard，不做 alpha 阈值；每像素由绘制顺序
+     *   决定谁赢 ⇒ 天然是"最前面的那个"）。**零 CPU 数学** ⇒ 永远与画面一致。
+     *   我们此前在 CPU 上重新实现这套语义（2σ/2√2σ、alpha 阈值、遮挡、排序），
+     *   每一处细节都会与 GPU 的实际光栅化/排序有偏差 ⇒ 这就是"越修越乱"的根源。
+     *
+     * 落地要点（引擎侧，见 src/splat/unified-material.ts 的 enableUnifiedGpuIdPicking）：
+     *   ① `scene.gsplat.enableIds = true` ⇒ work buffer 格式里有 pcId 流；
+     *   ② 资源侧补一条 pcId 流并填 `[0..numSplats)`（探针 64 的死路由此突破）；
+     *   ③ 强制 work buffer 重建，让投影器读到新的 pcId。
+     *   之后引擎的 SHADER_PICK 那一遍就用**我们的 unified 材质**（PICK_PASS + srPickMode）
+     *   把高斯行号写进 id 缓冲。
+     */
+    private unifiedGpuIdReady = false;
+    private unifiedGpuIdSplat: Splat | null = null;
+    /** GPU id 路线已判定不可用（unified 的 gsplat 绘制不走 layer mesh instance 路径 ⇒ 引擎 picker 抓不到）*/
+    private unifiedGpuIdDisabled = false;
+
+    /** 渲染引擎的 id pass（我们的 unified 材质在 PICK_PASS 下写高斯行号）。 */
+    private renderUnifiedIdPass(splat: Splat): boolean {
+        const target = this.pickTarget;
+        if (!target) {
+            return false;
+        }
+        const splats = this.scene.getElementsByType(ElementType.splat) as Splat[];
+        splats.forEach((s) => {
+            s.entity.enabled = (s === splat);
+        });
+        try {
+            // 让这次绘制走"写高斯行号"那条分支（材质每帧会被 update 钩子重置，
+            // 但 pick pass 是同步提交，render 之后立刻恢复即可）。
+            const mat = (globalThis as any).__SPLATROOM_UNIFIED_MATERIAL__ as any;
+            const prev = mat?.getParameter?.('srPickMode')?.data;
+            if (mat?.setParameter) {
+                mat.setParameter('srPickMode', 1);
+            }
+            this.device.scope.resolve('pickOp').setValue(2);
+            this.device.scope.resolve('pickMode').setValue(0);
+            this.renderPass.blendState = BlendState.NOBLEND;
+            this.renderPass.init(target);
+            this.renderPass.setClearColor(idClearColor);
+            this.renderPass.update(this.scene.camera.camera, this.scene.app.scene, [this.scene.splatLayer], new Map(), false);
+            this.renderPass.render();
+            if (mat?.setParameter) {
+                mat.setParameter('srPickMode', prev ?? 0);
+            }
+            return true;
+        } catch (e) {
+            console.warn('[Picker] unified GPU id pass 失败：', e);
+            return false;
+        } finally {
+            splats.forEach((s) => {
+                s.entity.enabled = true;
+            });
+        }
+    }
+
+    /** unified 通路读 id 缓冲（RGBA8，每像素 = 一个高斯行号）。 */
+    private async readIdsUnifiedGpu(x: number, y: number, width: number, height: number): Promise<number[] | null> {
+        const splat = this.cpuPickSplat;
+        if (!splat || this.unifiedGpuIdDisabled) {
+            return null;
+        }
+        // ① 前置条件（enableIds + 资源 pcId 流 + work buffer 重建）
+        if (!this.unifiedGpuIdReady || this.unifiedGpuIdSplat !== splat) {
+            const sceneAny = this.scene as any;
+            if (!enableUnifiedGpuIdPicking(sceneAny, splat)) {
+                this.unifiedGpuIdDisabled = true;
+                return null;
+            }
+            // 引擎下一帧才重建 work buffer ⇒ 等两帧
+            await new Promise<void>((resolve) => {
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(() => resolve());
+                });
+            });
+            this.unifiedGpuIdReady = true;
+            this.unifiedGpuIdSplat = splat;
+        }
+        // ② 渲染 id pass
+        if (!this.renderUnifiedIdPass(splat)) {
+            this.unifiedGpuIdDisabled = true;
+            return null;
+        }
+        // ③ 读回并校验：**全是 0（含没有背景 0xffffffff）= 这一遍根本没画**
+        //    （unified 的 gsplat 绘制不走 layer mesh instance 路径 ⇒ 引擎 RenderPassPicker
+        //      抓不到它 ⇒ 连 clear 都不执行）。此时永久退回 CPU，别每次点选都重建 work buffer。
+        const rt = this.pickTarget;
+        if (!rt) {
+            return null;
+        }
+        const px = Math.floor(x * rt.width);
+        const py = Math.floor(y * rt.height);
+        const pw = Math.max(1, Math.min(rt.width - px, Math.ceil((x + width) * rt.width) - px));
+        const ph = Math.max(1, Math.min(rt.height - py, Math.ceil((y + height) * rt.height) - py));
+        const texY = this.device.isWebGL2 ? rt.height - py - ph : py;
+        let pixels: Uint8Array | Uint32Array | Float32Array | Uint16Array;
+        try {
+            pixels = await rt.colorBuffer.read(px, texY, pw, ph, { renderTarget: rt, immediate: true });
+        } catch (e) {
+            this.unifiedGpuIdDisabled = true;
+            return null;
+        }
+        const out: number[] = [];
+        let anyNonZero = false;
+        for (let i = 0; i < pixels.length; i += 4) {
+            const id = ((pixels[i] | (pixels[i + 1] << 8) | (pixels[i + 2] << 16) | (pixels[i + 3] << 24)) >>> 0);
+            if (id !== 0) {
+                anyNonZero = true;
+            }
+            out.push(id);
+        }
+        if (!anyNonZero) {
+            this.unifiedGpuIdDisabled = true;
+            return null;
+        }
+        return out;
+    }
+
     async readIds(x: number, y: number, width: number, height: number): Promise<number[]> {
-        // unified 通路：CPU 版逐像素最前表面（见 prepareId 里的说明）
+        // unified 通路：优先走 **GPU id 拾取**（SuperSplat 3.3.0 同款），失败才退回 CPU。
         if ((globalThis as any).__SPLATROOM_UNIFIED__ === true) {
+            const gpu = await this.readIdsUnifiedGpu(x, y, width, height);
+            if (gpu) {
+                return gpu;
+            }
             return (await this.readIdsCpu(x, y, width, height)).ids;
         }
 
