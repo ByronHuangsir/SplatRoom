@@ -809,6 +809,13 @@ fn initCenter(modelCenter: vec3f, center: ptr<function, SplatCenter>) -> bool {
 
         center.proj = centerProj;
         center.projMat00 = uniform.uSplatProj[0][0];
+        // ⚠️ playcanvas 2.24.3 新增：SplatCenter 多了 projMat11，initCornerCov 现在按**逐轴**
+        //    focal 算雅可比（viewport.xy * vec2(projMat00, projMat11)，见引擎 gsplatCorner.js:41）。
+        //    旧版只用 projMat00（等比视口下两者等价），但 2.24.3 的 y 轴翻转已经折进这个值
+        //    （引擎 gsplatCenter.js:33 的 fisheyeProjMat11 / :53 的 matrix_projection[1][1]）。
+        //    我们这边视图/投影矩阵来自自有 uniform（uSplatView/uSplatProj，理由见上面的注释），
+        //    所以取 uSplatProj 而不是引擎的 matrix_projection。
+        center.projMat11 = uniform.uSplatProj[1][1];
 
     #endif
 
@@ -866,6 +873,23 @@ const gsplatModifyWGSL = /* wgsl */`
 const gsplatCornerWGSL = /* wgsl */`
 uniform uSplatViewport: vec4f;             // viewport width, height, 1 / width, 1 / height
 uniform minPixelSize: f32;
+#if GSPLAT_AA
+    // ⚠️ playcanvas 2.24.3：抗锯齿滤波尺寸改由 uniform 给（旧版是硬编码 0.3 的低通）。
+    uniform antiAliasFilterSize: f32;
+#endif
+
+// ⚠️ playcanvas 2.24.3 新增的两个常量（引擎 gsplatHelpers.js:8-9）—— 必须与引擎一致，
+//    否则边缘/覆盖与引擎默认材质不同：
+//      GSPLAT_LOWPASS = 1.2      协方差对角线的低通（旧版是硬编码 0.3 ⇒ 2.24 的高斯看着更"胖"一点）
+//      GSPLAT_CULL_LOWPASS = 0.3 只用于"最小像素尺寸"剔除判定
+const GSPLAT_LOWPASS: f32 = 1.2;
+const GSPLAT_CULL_LOWPASS: f32 = 0.3;
+
+// 2.24.3 的最小像素剔除判据（引擎 gsplatHelpers.js:10-13）
+fn gsplatFootprintSmallerThan(a: f32, b: f32, c: f32, size: f32) -> bool {
+    let t = size * size * 0.125;
+    return t > 0.5 * (a + c) && (t - a) * (t - c) > b * b;
+}
 
 // rotation and scale source data are f16; covariance must be f32 to avoid scale^2 overflow
 fn computeCovariance(rotation: half4, scale: half3, covA_ptr: ptr<function, vec3f>, covB_ptr: ptr<function, vec3f>) {
@@ -891,7 +915,10 @@ fn initCornerCov(source: ptr<function, SplatSource>, center: ptr<function, Splat
         vec3f(covA.z, covB.y, covB.z)
     );
 
-    let focal = uniform.uSplatViewport.x * center.projMat00;
+    // ⚠️ playcanvas 2.24.3：focal 改成**逐轴**（旧版 uSplatViewport.x * projMat00 只取一个标量），
+    //    于是 J1 是 vec2f；center.projMat11 由 initCenter 补（2.24.3 才有的字段）。
+    //    逐字对齐引擎 wgsl/chunks/gsplat/vert/gsplatCorner.js:41-49。
+    let focal = uniform.uSplatViewport.xy * vec2f(center.projMat00, center.projMat11);
     let v = center.view.xyz;
 
     // standard perspective Jacobian
@@ -899,8 +926,8 @@ fn initCornerCov(source: ptr<function, SplatSource>, center: ptr<function, Splat
     let J1 = focal / vp.z;
     let J2 = -J1 / vp.z * vp.xy;
     let J = mat3x3f(
-        vec3f(J1, 0.0, J2.x),
-        vec3f(0.0, J1, J2.y),
+        vec3f(J1.x, 0.0, J2.x),
+        vec3f(0.0, J1.y, J2.y),
         vec3f(0.0, 0.0, 0.0)
     );
 
@@ -908,15 +935,31 @@ fn initCornerCov(source: ptr<function, SplatSource>, center: ptr<function, Splat
     let T = W * J;
     let cov = transpose(T) * Vrk * T;
 
+    // ⚠️ 2.24.3：最小像素剔除**提前**到 lowpass 之前，且换成判别式判据
+    //    （旧版是算完 l1/l2 再判 max(l1,l2) < minPixelSize，两者不等价 —— 旧判据会多留/多砍）。
+    if (gsplatFootprintSmallerThan(cov[0][0] + GSPLAT_CULL_LOWPASS, cov[0][1], cov[1][1] + GSPLAT_CULL_LOWPASS, uniform.minPixelSize)) {
+        return false;
+    }
+
+    var lowpass = GSPLAT_LOWPASS;
     #if GSPLAT_AA
+        var compensated = true;
+        #ifdef GSPLAT_AA_MIXED
+            // ⚠️ 需要格式 chunk 提供的 getAntiAlias()；本项目主线材质**不定义** GSPLAT_AA/_MIXED，
+            //    所以这段在当前构建里不参与编译。启用前必须先确认格式 chunk 在。
+            compensated = getAntiAlias();
+        #endif
+        if (compensated) {
+            lowpass = 4.0 * uniform.antiAliasFilterSize;
+        }
         let detOrig = cov[0][0] * cov[1][1] - cov[0][1] * cov[1][0];
-        let detBlur = (cov[0][0] + 0.3) * (cov[1][1] + 0.3) - cov[0][1] * cov[1][0];
-        corner.aaFactor = half(sqrt(max(detOrig / detBlur, 0.0)));
+        let detBlur = (cov[0][0] + lowpass) * (cov[1][1] + lowpass) - cov[0][1] * cov[1][0];
+        corner.aaFactor = select(half(1.0), half(sqrt(max(detOrig / detBlur, 0.0))), compensated);
     #endif
 
-    let diagonal1 = cov[0][0] + 0.3;
+    let diagonal1 = cov[0][0] + lowpass;
     let offDiagonal = cov[0][1];
-    let diagonal2 = cov[1][1] + 0.3;
+    let diagonal2 = cov[1][1] + lowpass;
 
     let mid = 0.5 * (diagonal1 + diagonal2);
     let radius = length(vec2f((diagonal1 - diagonal2) / 2.0, offDiagonal));
@@ -928,11 +971,6 @@ fn initCornerCov(source: ptr<function, SplatSource>, center: ptr<function, Splat
 
     let l1 = 2.0 * min(sqrt(2.0 * lambda1), vmin);
     let l2 = 2.0 * min(sqrt(2.0 * lambda2), vmin);
-
-    // early-out gaussians smaller than minPixelSize
-    if (max(l1, l2) < uniform.minPixelSize) {
-        return false;
-    }
 
     let c = center.proj.ww * uniform.uSplatViewport.zw;
 
