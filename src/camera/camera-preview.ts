@@ -14,6 +14,7 @@ import {
     FILTER_NEAREST,
     ADDRESS_CLAMP_TO_EDGE,
     ASPECT_MANUAL,
+    RENDERTARGET_ORIGIN_NATIVE,
     Vec3,
     Mat4
 } from 'playcanvas';
@@ -213,7 +214,8 @@ class CameraPreview extends Element {
             name: 'pipRT',
             colorBuffer: this.colorBuffer,
             depthBuffer: this.depthBuffer,
-            flipY: false,
+            // playcanvas 2.22+：`flipY` 选项移除 → `origin`（NATIVE == 旧的 flipY:false）
+            origin: RENDERTARGET_ORIGIN_NATIVE,
             autoResolve: true
         });
 
@@ -266,20 +268,19 @@ class CameraPreview extends Element {
         // SplatRoom uses custom framePasses on the main camera (camera.ts:651),
         // which bypasses PlayCanvas's standard camera-list rendering.
         // The PiP camera must be rendered manually via its own RenderPassForward.
-        const composition = scene.app.scene.layers;
-        const renderer = scene.app.renderer;
-
+        // ⚠️ playcanvas 2.24：RenderPassForward 签名换成 (device, scene, cameraComponent)，
+        //    addLayer 不再吃 cameraComponent 参数。
         this.pipClearPass = new RenderPass(device);
         this.pipClearPass.init(this.renderTarget);
         this.pipClearPass.setClearColor(new Color(0.14, 0.14, 0.16, 1));
         this.pipClearPass.setClearDepth(1);
 
-        this.pipRenderPass = new RenderPassForward(device, composition, scene.app.scene, renderer);
+        this.pipRenderPass = new RenderPassForward(device, scene.app.scene, this.cameraComponent);
         this.pipRenderPass.init(this.renderTarget);
-        this.pipRenderPass.addLayer(this.cameraComponent, scene.worldLayer, false, false);
-        this.pipRenderPass.addLayer(this.cameraComponent, scene.worldLayer, true, false);
-        this.pipRenderPass.addLayer(this.cameraComponent, scene.splatLayer, false, false);
-        this.pipRenderPass.addLayer(this.cameraComponent, scene.splatLayer, true, false);
+        this.pipRenderPass.addLayer(scene.worldLayer, false, false);
+        this.pipRenderPass.addLayer(scene.worldLayer, true, false);
+        this.pipRenderPass.addLayer(scene.splatLayer, false, false);
+        this.pipRenderPass.addLayer(scene.splatLayer, true, false);
 
         // ---- Create PiP DOM ----
         this.createDom();

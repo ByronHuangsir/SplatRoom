@@ -8,6 +8,7 @@ import {
     PIXELFORMAT_DEPTH,
     PROJECTION_ORTHOGRAPHIC,
     PROJECTION_PERSPECTIVE,
+    RENDERTARGET_ORIGIN_NATIVE,
     TONEMAP_ACES,
     TONEMAP_ACES2,
     TONEMAP_FILMIC,
@@ -591,15 +592,16 @@ class Camera extends Element {
         camera.aspectRatioMode = ASPECT_MANUAL;
 
         // create render passes
+        // ⚠️ playcanvas 2.24：`RenderPassForward` 的签名换成 `(device, scene, cameraComponent)`
+        //    —— 相机改在**构造时**给，`layerComposition` 变成可写属性（默认 `scene.layers`），
+        //    `addLayer(layer, transparent, autoClears)` 不再吃 cameraComponent 参数。
         const device = scene.graphicsDevice;
         const { app } = scene;
-        const renderer = app.renderer;
-        const composition = app.scene.layers;
 
         this.clearPass = new RenderPass(device);
-        this.mainPass = new RenderPassForward(device, composition, app.scene, renderer);
-        this.splatPass = new RenderPassForward(device, composition, app.scene, renderer);
-        this.gizmoPass = new RenderPassForward(device, composition, app.scene, renderer);
+        this.mainPass = new RenderPassForward(device, app.scene, this.camera);
+        this.splatPass = new RenderPassForward(device, app.scene, this.camera);
+        this.gizmoPass = new RenderPassForward(device, app.scene, this.camera);
         this.finalPass = new SimpleRenderPass(device,
             new ShaderQuad(device, vertexShader, fragmentShader, 'final-blit'), {
                 vars: () => {
@@ -815,10 +817,13 @@ class Camera extends Element {
             const depthBuffer = createTexture('cameraDepth', width, height, PIXELFORMAT_DEPTH);
 
             // create main render target
+            // ⚠️ playcanvas 2.22+：`flipY` 选项已移除，改为 `origin`
+            //    （2.21.3 的 `flipY: false` 默认值 == 2.24 的 `RENDERTARGET_ORIGIN_NATIVE`，
+            //    见 platform/graphics/render-target.js:112-125：NATIVE ⇒ _flipY = false）。
             this.mainTarget = new RenderTarget({
                 colorBuffer,
                 depthBuffer,
-                flipY: false,
+                origin: RENDERTARGET_ORIGIN_NATIVE,
                 autoResolve: false
             });
 
@@ -829,7 +834,7 @@ class Camera extends Element {
                     workBuffer          // RT1: overlay output (shared with workTarget)
                 ],
                 depthBuffer,
-                flipY: false,
+                origin: RENDERTARGET_ORIGIN_NATIVE,
                 autoResolve: false
             });
 
@@ -857,25 +862,25 @@ class Camera extends Element {
 
             // configure main pass - world layer with clears
             this.mainPass.init(this.mainTarget);
-            this.mainPass.addLayer(this.camera, scene.worldLayer, false, false);
-            this.mainPass.addLayer(this.camera, scene.worldLayer, true, false);
-            this.mainPass.addLayer(this.camera, scene.pathLayer, false, false);
-            this.mainPass.addLayer(this.camera, scene.pathLayer, true, false);
+            this.mainPass.addLayer(scene.worldLayer, false, false);
+            this.mainPass.addLayer(scene.worldLayer, true, false);
+            this.mainPass.addLayer(scene.pathLayer, false, false);
+            this.mainPass.addLayer(scene.pathLayer, true, false);
 
             // configure splat pass - MRT target, no clears
             this.splatPass.init(this.splatTarget);
-            this.splatPass.addLayer(this.camera, scene.splatLayer, false, false);
-            this.splatPass.addLayer(this.camera, scene.splatLayer, true, false);
+            this.splatPass.addLayer(scene.splatLayer, false, false);
+            this.splatPass.addLayer(scene.splatLayer, true, false);
 
             // configure gizmo pass. the depth clear is attached to the first
             // render action, which is the tool overlay layer: its ghost
             // materials ignore depth entirely, so the clear effectively
             // belongs to the gizmo layers that follow
             this.gizmoPass.init(this.mainTarget);
-            this.gizmoPass.addLayer(this.camera, scene.overlayLayer, false, false);
-            this.gizmoPass.addLayer(this.camera, scene.overlayLayer, true, false);
-            this.gizmoPass.addLayer(this.camera, scene.gizmoLayer, false, true);
-            this.gizmoPass.addLayer(this.camera, scene.gizmoLayer, true, false);
+            this.gizmoPass.addLayer(scene.overlayLayer, false, false);
+            this.gizmoPass.addLayer(scene.overlayLayer, true, false);
+            this.gizmoPass.addLayer(scene.gizmoLayer, false, true);
+            this.gizmoPass.addLayer(scene.gizmoLayer, true, false);
 
             this.finalPass.init(null);
 

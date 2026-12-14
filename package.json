@@ -110,7 +110,7 @@
         "i18next-browser-languagedetector": "8.2.1",
         "i18next-http-backend": "4.0.0",
         "mediabunny": "1.50.8",
-        "playcanvas": "2.21.3"
+        "playcanvas": "2.24.3"
     },
     "repository": {
         "type": "git",

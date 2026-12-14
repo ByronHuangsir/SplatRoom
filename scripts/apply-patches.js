@@ -1,11 +1,33 @@
 // SplatRoom post-install patch script
 // Automatically applies custom patches after `npm install`
 // Cross-platform (Windows/macOS/Linux)
+//
+// ⚠️ 目标版本：**playcanvas 2.24.3**（V4 升级，2026-12-14）。
+//    - 2.21.3 的补丁集保留在 commit `c27bf64` / `33b7fe5`，引擎树备份在
+//      `_tmp/engine-backup-2.21.3-patched/`（回滚用）。
+//    - 2.24.3 的体检结论（`docs/上游对齐-SuperSplat3.10.2与playcanvas2.24.3-2026-12-14.md`）：
+//      · Patch 15 **退役**：上游已用 `logSortKey` 做满精度单调深度键（近=大键，与我们同向）
+//      · Patch 13 **删除**：本来就被 15 覆盖的死代码
+//      · Patch 3b 的 `constants.js` 分支**作废**：2.22+ 该文件不再导出 `CACHE_STRIDE`
+//      · Patch 7/14/16 需**重锚**（`pickMode` → `isPicking`、`computeDistanceRange` 改解构赋值）
+//      · 引擎新增 `stochastic` 模式（运动帧不排序）⇒ 复用条件必须避开它，见 Patch 7/16 注释
 
 const fs = require('fs');
 const path = require('path');
 
 console.log('[SplatRoom] Applying patches...');
+
+// 引擎版本自检：本脚本的锚点只对 2.24.x 成立（2.21.x 请用历史提交里的脚本）
+try {
+    const pcVersion = JSON.parse(fs.readFileSync(path.join('node_modules', 'playcanvas', 'package.json'), 'utf8')).version;
+    console.log('[SplatRoom] playcanvas = ' + pcVersion);
+    if (!/^2\.24\./.test(pcVersion)) {
+        console.log('[WARN] Patch set is anchored to playcanvas 2.24.x; current is ' + pcVersion +
+            ' - several patches will be SKIPped. Use commit c27bf64 (2.21.3) for the old set.');
+    }
+} catch (e) {
+    console.log('[WARN] cannot read playcanvas version: ' + e.message);
+}
 
 // Patch 1: splat-transform MAX_STRIPE_BYTES (8MB -> 128MB)
 //
@@ -141,6 +163,10 @@ if (fs.existsSync(chunkFile)) {
         } else if (stride === 8) {
             fs.writeFileSync(f, c.replace(/const CACHE_STRIDE\s*=\s*8\s*;/, 'const CACHE_STRIDE = 9;'));
             console.log('[APPLIED] Patch 3b: ' + path.basename(f) + ' CACHE_STRIDE 8 -> 9');
+        } else if (stride === null) {
+            // 2.22+：`constants.js` 不再导出 CACHE_STRIDE（只剩 ALPHA_VISIBILITY_THRESHOLD /
+            // SPLAT_BUDGET_DEFAULT），"两处常量必须一致"的历史包袱自动消失 ⇒ 无事可做。
+            console.log('[OK] Patch 3b: ' + path.basename(f) + ' no longer exports CACHE_STRIDE (2.22+) - nothing to do');
         } else {
             console.log('[FAIL] Patch 3b: ' + path.basename(f) + ' has no usable CACHE_STRIDE - layout mismatch!');
             process.exitCode = 1;
@@ -379,6 +405,10 @@ if (!patch7Enabled) {
             '\t\t// SplatRoom 侧在变换指纹变化时把这个全局 +1（scene.ts 的',
             '\t\t// ensureUnifiedTransformRefresh），所以它**只在真的改了变换时**才失效复用。',
             '\t\tconst srXform = (globalThis.__SPLATROOM_TRANSFORM_VERSION__ ?? 0);',
+            '\t\t// ⚠️ 2.24.3：引擎新增 stochastic 模式（运动帧不排序，投影器 sortKey 直接写 splatId，',
+            '\t\t// sortAndProjectForCamera 提前返回 projector.sortKeys）。那种帧的"结果"不是一个排序好的',
+            '\t\t// 索引表 ⇒ **不能参与复用**（既不能复用别人，也不能被别人复用）。',
+            '\t\tconst srStoch = params.stochastic ? 1 : 0;',
             '\t\tconst srSortKey = viewportWidth + "x" + viewportHeight + "|" + params.alphaClipForward + "|" +',
             '\t\t\t(isStereo ? 1 : 0) + "|" + worldState.version + "|" + worldState.totalActiveSplats + "|" +',
             '\t\t\tsrXform + "|" +',
@@ -390,8 +420,8 @@ if (!patch7Enabled) {
             '\t\t\t// ⚠️ **不要**把 projectionMatrix 的 16 个元素放进 key：实测它有末位抖动，',
             '\t\t\t// 会让复用几乎每帧都失效（20M 的光标延迟 15.7ms 又退回 45ms）。',
             '\t\t\t// fov/near/far 这三个标量已足够覆盖"导入时改 fov"那类变化。',
-            '\t\t\tparams.minPixelSize + "," + params.minContribution + "," + (params.radialSorting ? 1 : 0);',
-            '\t\tconst srReuse = !sortNeeded && !!this._srSortedIndices && !!worldState.sortedBefore &&',
+            '\t\t\tparams.minPixelSize + "," + params.minContribution + "," + (params.radialSorting ? 1 : 0) + "|" + srStoch;',
+            '\t\tconst srReuse = !srStoch && !sortNeeded && !!this._srSortedIndices && !!worldState.sortedBefore &&',
             '\t\t\tworldState.version === world.currentVersion && this._srSortKey === srSortKey &&',
             '\t\t\t// ⚠️ 还要认**缓冲对象身份**：导入/格式变化/容量变化时 world.workBuffer 与',
             '\t\t\t// projector.projCache 会被重建，缓存的次序缓冲属于旧对象 ⇒ 用它绘制就是空的。',
@@ -416,12 +446,16 @@ if (!patch7Enabled) {
             '\t\tthis._srProjCache = this.projector.projCache;'
         ].join('\n');
         // 7b: sortAndProjectForCamera 多一个参数 + 在重活之前短路
-        const fnFrom = '\tsortAndProjectForCamera(world, worldState, cameraNode, viewportWidth, viewportHeight, alphaClip, pickMode, isStereo, params) {';
-        const fnTo = '\tsortAndProjectForCamera(world, worldState, cameraNode, viewportWidth, viewportHeight, alphaClip, pickMode, isStereo, params, srReuse = false) {';
+        // ⚠️ 2.24.3 重锚：签名里的 `pickMode` 改名 `isPicking`（另有一个局部 `pickMode`
+        //    = isPicking && 有 pcId 流），且 `gpuSorter.sortIndirect()` 之前多了一行
+        //    `if (stochastic) return projector.sortKeys;`（stochastic 模式下不排序）。
+        const fnFrom = '\tsortAndProjectForCamera(world, worldState, cameraNode, viewportWidth, viewportHeight, alphaClip, isPicking, isStereo, params) {';
+        const fnTo = '\tsortAndProjectForCamera(world, worldState, cameraNode, viewportWidth, viewportHeight, alphaClip, isPicking, isStereo, params, srReuse = false) {';
         const skipFrom = [
-            '\t\tif (pickMode) {',
+            '\t\tif (isPicking) {',
             '\t\t\tthis.device.submit();',
             '\t\t}',
+            '\t\tif (stochastic) return projector.sortKeys;',
             '\t\treturn gpuSorter.sortIndirect('
         ].join('\n');
         const skipTo = [
@@ -432,9 +466,10 @@ if (!patch7Enabled) {
             '\t\t\t// indirectDrawSlot 一定拿到了正确的参数 —— 这正是 patch 5 缺的那一步。',
             '\t\t\treturn this._srSortedIndices;',
             '\t\t}',
-            '\t\tif (pickMode) {',
+            '\t\tif (isPicking) {',
             '\t\t\tthis.device.submit();',
             '\t\t}',
+            '\t\tif (stochastic) return projector.sortKeys;',
             '\t\treturn gpuSorter.sortIndirect('
         ].join('\n');
         const cnt = (s, n) => s.split(n).length - 1;
@@ -830,11 +865,18 @@ if (fs.existsSync(hybridPath)) {
 //   现状 1.596 / 14.0%  →  本补丁 0.030 / 0.1%（降 53×）；深场分辨率保持 119,837 级。
 // 对照：Patch 6（偷深度）0.138 / 0.8%；权重拉平无效（1.65）；只做组内前缀和 1.466。
 // 代价：基数排序多一趟（radixBits=8 ⇒ 24 位 3 趟 → 深度位+8 时 4 趟）。
+// ⚠️ 2026-12-14（V4 → playcanvas 2.24.3）：**本补丁退役**（连同它一直以来的"被 15 覆盖"状态）。
+//   2.24.3 把默认透视路径的深度键换成了上游自己的 `logSortKey`（满精度单调映射），
+//   分箱键只剩 ortho/fisheye 走 ⇒ 本补丁要改的两处锚点已不存在。
+//   需要 2.21.3 的旧行为请 checkout commit `33b7fe5`。
 const srMarker13 = 'SplatRoom patch 13';
 const srTieShift = parseInt(process.env.SPLATROOM_TIE_SHIFT || '8', 10);
+const srPatch13Retired = true;                      // ← 退役开关（2.24.3 起为 true）
 const projChunk13 = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'compute-gsplat-projector.js');
 const hybrid13 = path.join(pcRoot, 'scene', 'gsplat-unified', 'gsplat-hybrid-renderer.js');
-if (srTieShift > 0 && fs.existsSync(projChunk13) && fs.existsSync(hybrid13)) {
+if (srPatch13Retired) {
+    console.log('[SKIP] Patch 13: retired for playcanvas 2.24.x (upstream logSortKey replaces the binned key)');
+} else if (srTieShift > 0 && fs.existsSync(projChunk13) && fs.existsSync(hybrid13)) {
     const shiftMask = (1 << srTieShift) - 1;
     let pc13 = fs.readFileSync(projChunk13, 'utf8');
     let hy13 = fs.readFileSync(hybrid13, 'utf8');
@@ -885,7 +927,9 @@ if (fs.existsSync(hybrid14)) {
     if (hy14.includes(srMarker14)) {
         console.log('[OK] Patch 14 already applied: sort self-check hook (hybrid renderer)');
     } else {
-        const anchorParams14 = '\t\tconst { minDist, maxDist } = this.computeDistanceRange(worldState, cameraNode, params.radialSorting);';
+        // ⚠️ 2.24.3 重锚：`computeDistanceRange` 的返回值改成**解构赋值**（括号包裹），
+        //    且 `radixBits` 不再是局部变量（改成 `gpuSorter.radixBits`）；新增 `stochastic`。
+        const anchorParams14 = '\t\t\t({ minDist, maxDist } = this.computeDistanceRange(worldState, cameraNode, params.radialSorting));';
         const anchorDestructive14 = '\t\t\tvoid 0,\n\t\t\tfalse,\n\t\t\ttrue\n\t\t\t// destructiveKeys: projector overwrites sortKeys each frame before the sort';
         const okP14 = hy14.includes(anchorParams14);
         const okD14 = hy14.includes(anchorDestructive14);
@@ -903,8 +947,9 @@ if (fs.existsSync(hybrid14)) {
                 '\t\t\tsrSortDbg.last = {\n' +
                 '\t\t\t\tminDist, maxDist, range: maxDist - minDist,\n' +
                 '\t\t\t\tinvRange: maxDist > minDist ? 1 / (maxDist - minDist) : 1,\n' +
-                '\t\t\t\tnumBits: roundedNumBits, radixBits, elementCount,\n' +
+                '\t\t\t\tnumBits: roundedNumBits, radixBits: gpuSorter.radixBits, elementCount,\n' +
                 '\t\t\t\tradialSort: !!params.radialSorting, srReuse: !!srReuse,\n' +
+                '\t\t\t\tstochastic: !!params.stochastic,\n' +
                 '\t\t\t\tviewportWidth, viewportHeight, alphaClip,\n' +
                 '\t\t\t\tcameraPos: [srCamPos.x, srCamPos.y, srCamPos.z],\n' +
                 '\t\t\t\tcameraDir: [srCamFwd.x, srCamFwd.y, srCamFwd.z],\n' +
@@ -1004,14 +1049,26 @@ if (fs.existsSync(proj14b)) {
 //   • 没有 clamp 上界 ⇒ 深度信息不会被抹掉
 //   • 真并列就是并列（数学上本就无先后），不需要决胜位
 // 位宽恒定 32（radixBits=8 ⇒ 4 趟，与原来一样 ⇒ 性能中性）。
+// ⚠️ 2026-12-14（V4 → playcanvas 2.24.3）：**本补丁退役 —— 上游已经把同一件事做掉了。**
+//   2.24.3 的 `compute-gsplat-projector.js` 用 `logSortKey()` 做满精度单调深度键
+//   （`bitcast<i32>(value) - sortKeyMinBits`，再按 `sortKeyScale` 缩放进 `numBits`，
+//   最后 `maxSortKey - keyFromNear` ⇒ **近 = 大键**，与我们这套同向），
+//   并且默认透视路径就走它（`logKeys = !stochastic && (radialMode || !orthographic && !fisheyeMode)`）。
+//   分箱键只剩 ortho / fisheye 两条支路，本补丁的两处锚点因此失效。
+//   ⇒ 退役。若将来上游这套在顶部共面场景表现不如我们（`verify-sort-order.cjs` 会给出判决），
+//   退路是把它当作一条 `SR_` 分支撑起来（而不是继续改写 chunk）。
+//   2.21.3 的旧行为（含 32 位排序位宽）见 commit `33b7fe5`。
 const srMarker15 = 'SplatRoom patch 15';
 // A/B 逃生门：SPLATROOM_SORT_KEY=bin 退回**旧的分箱量化键**。
 // 用途：① 验证回归套件真的能抓到这个缺陷（切到 bin ⇒ verify-sort-order.cjs 必须 FAIL）；
 //       ② 将来做任何排序改动的 A/B 对照。默认 monotonic（新方案）。
 const srSortKeyMode = (process.env.SPLATROOM_SORT_KEY || 'monotonic').toLowerCase();
+const srPatch15Retired = true;                      // ← 退役开关（2.24.3 起为 true）
 const projChunk15 = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'compute-gsplat-projector.js');
 const hybrid15 = path.join(pcRoot, 'scene', 'gsplat-unified', 'gsplat-hybrid-renderer.js');
-if (fs.existsSync(projChunk15) && fs.existsSync(hybrid15)) {
+if (srPatch15Retired) {
+    console.log('[SKIP] Patch 15: retired for playcanvas 2.24.x (upstream logSortKey = same idea, full-precision monotone key, near = large key)');
+} else if (fs.existsSync(projChunk15) && fs.existsSync(hybrid15)) {
     let pc15 = fs.readFileSync(projChunk15, 'utf8');
     let hy15 = fs.readFileSync(hybrid15, 'utf8');
     const hasNew15 = pc15.includes(srMarker15);
@@ -1120,8 +1177,9 @@ if (!patch16Enabled) {
         console.log('[OK] Patch 16 already applied: LOD fingerprint in the reuse key + reuse self-check');
     } else {
         // 16a: 复用键加 srLod / srLodSame
+        // ⚠️ 2.24.3：Patch 7 的 srReuse 现在带 `!srStoch` 前缀（stochastic 帧不参与复用），锚点随之更新。
         const reuseFrom16 = [
-            '\t\tconst srReuse = !sortNeeded && !!this._srSortedIndices && !!worldState.sortedBefore &&',
+            '\t\tconst srReuse = !srStoch && !sortNeeded && !!this._srSortedIndices && !!worldState.sortedBefore &&',
             '\t\t\tworldState.version === world.currentVersion && this._srSortKey === srSortKey &&'
         ].join('\n');
         const reuseTo16 = [
@@ -1131,7 +1189,7 @@ if (!patch16Enabled) {
             '\t\tconst srLod = worldState.textureSize + ":" + worldState.totalIntervals + ":" +',
             '\t\t\tworldState.totalActiveSplats + ":" + worldState.boundsGroups.length;',
             '\t\tconst srLodSame = this._srLod === srLod;',
-            '\t\tconst srReuse = !sortNeeded && !!this._srSortedIndices && !!worldState.sortedBefore &&',
+            '\t\tconst srReuse = !srStoch && !sortNeeded && !!this._srSortedIndices && !!worldState.sortedBefore &&',
             '\t\t\tworldState.version === world.currentVersion && this._srSortKey === srSortKey && srLodSame &&'
         ].join('\n');
         // 16b: 自检告警 + 复用统计钩子（挂在 srReuse 语句尾行之前）

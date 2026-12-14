@@ -1603,15 +1603,17 @@ class Scene {
         this.events.fire('prerender', this.camera.displayTransform);
 
         // debug - display scene bound
+        // ⚠️ playcanvas 2.24：`app.drawWireAlignedBox()` / `drawWireSphere()` / `drawMesh()` 等
+        //    在 AppBase 上已变成**空壳 no-op**（framework/app-base.js:673-686），
+        //    必须直接走 `scene.immediate.drawWireAlignedBox(min, max, color, depthTest, layer, mat)`。
         if (this.config.debug.showBound) {
+            const imm = this.app.scene.immediate;
+            const defLayer = this.app.scene.defaultDrawLayer;
             // when a group is active, show unified group bound instead of per-splat
             if (this.groupRenderer.isActive) {
                 const gb = this.groupRenderer.worldBound;
                 if (gb) {
-                    this.app.drawWireAlignedBox(
-                        gb.getMin(), gb.getMax(),
-                        Color.YELLOW
-                    );
+                    imm.drawWireAlignedBox(gb.getMin(), gb.getMax(), Color.YELLOW, true, defLayer, undefined);
                 }
             } else {
                 // draw element bounds
@@ -1620,25 +1622,22 @@ class Scene {
                         const splat = e as Splat;
 
                         const local = splat.localBound;
-                        this.app.drawWireAlignedBox(
+                        imm.drawWireAlignedBox(
                             local.getMin(),
                             local.getMax(),
                             Color.RED,
                             true,
-                            undefined,
+                            defLayer,
                             splat.entity.getWorldTransform());
 
                         const world = splat.worldBound;
-                        this.app.drawWireAlignedBox(
-                            world.getMin(),
-                            world.getMax(),
-                            Color.GREEN);
+                        imm.drawWireAlignedBox(world.getMin(), world.getMax(), Color.GREEN, true, defLayer, undefined);
                     }
                 });
             }
 
             // draw scene bound
-            this.app.drawWireAlignedBox(this.bound.getMin(), this.bound.getMax(), Color.BLUE);
+            imm.drawWireAlignedBox(this.bound.getMin(), this.bound.getMax(), Color.BLUE, true, defLayer, undefined);
         }
     }
 
