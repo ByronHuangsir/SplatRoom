@@ -606,6 +606,12 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
 
     let A: f32 = dot(texCoord_flags.xy, texCoord_flags.xy);
 
+    // ⚠️ WGSL/Dawn 要求导数必须在 uniform control flow 里求值（GLSL 宽松得多）。
+    //    ring 带宽用的 dpdx/dpdy 原先写在 if (texCoord_flags.w == 0.0 && ringSize > 0)
+    //    里（varying 条件 ⇒ 非一致控制流），Dawn 直接报
+    //    "'dpdy' must only be called from uniform control flow"。这里提前到最前面无分支处求。
+    let ringBandPx: f32 = length(vec2f(dpdx(A), dpdy(A))) * 1.2;
+
     if (A > 1.0) {
         discard;
     }
@@ -719,7 +725,7 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
             // 高斯的环退化成亚像素而闪烁。
             // ⚠️ 2026-10-24 用户明确：环模式的意义就是看清雾的边界，雾的环必须显示
             //（固定 0.6，不随 opacity 淡出）。拾取语义 = "核心 ∪ 环线"（见编辑器）。
-            let ringBand: f32 = max(uniform.ringSize, length(vec2f(dpdx(A), dpdy(A))) * 1.2);
+            let ringBand: f32 = max(uniform.ringSize, ringBandPx);
             if (A >= 1.0 - ringBand) {
                 alpha = 0.6;   // 环带固定亮度：雾也要显示环
             }
@@ -777,12 +783,20 @@ fn applyPaletteTransform(model: mat4x4f) -> mat4x4f {
 }
 
 uniform matrix_model: mat4x4f;
-// Camera matrices are fed as material parameters from splat.ts: on WebGPU the
-// engine's own view uniform buffer is not correctly bound for this material in the
-// app's custom render-pass pipeline (matrix_view reads as the identity matrix, so
-// every splat projects to a degenerate point and the model never rasterizes).
-// Matrix material parameters live in the material-generated uniform buffer, which
-// this app does control, and are updated once per frame.
+// ⚠️ 2026-12-14（playcanvas 2.24.3）：initCenter 已改回引擎的 matrix_view /
+//    matrix_projection / camera_params。这三个 uniform 必须在**本 chunk 里声明** ——
+//    PlayCanvas 的 WGSL 处理器只重写"有声明"的 uniform（webgpu-shader-processor-wgsl.js
+//    renameUniformAccess 按声明列表把 uniform.X 改成 ub_view.X），没声明就原样留在
+//    WGSL 里 ⇒ Dawn 报 "cannot use address space 'uniform' as value"、管线创建失败、
+//    整个模型 0%（正是本轮 WebGPU 主线不出图的根因）。引擎自带 gsplatCenter 就是这么声明的。
+uniform matrix_view: mat4x4f;
+#ifndef GSPLAT_CENTER_NOPROJ
+uniform camera_params: vec4f;
+uniform matrix_projection: mat4x4f;
+#endif
+
+// 下列 uSplat* 仍由 writeGpuCameraUniforms 每帧喂（见 splat/gpu-camera-uniforms.ts），
+// 本文件里还有顶点阶段的裁剪盒重建 / depth 拾取 / corner 视口在用。
 uniform uSplatView: mat4x4f;
 uniform uSplatViewProj: mat4x4f;
 uniform uSplatProj: mat4x4f;              // projection only (crop reconstruction)
@@ -791,13 +805,13 @@ uniform uSplatViewport: vec4f;            // width, height, 1 / width, 1 / heigh
 
 // project the model space gaussian center to view and clip space
 // ⚠️ 2026-12-14（playcanvas 2.24.3 升级）：投影**改回引擎的 matrix_view / matrix_projection**。
-//    原先这里用自有 uniform（uSplatView/uSplatViewProj/uSplatProj）是因为旧版在 WebGPU 下
-//    引擎的 view UBO 读成单位矩阵（见上面那段说明）。2.24.3 实测：引擎自带 WGSL chunk 用
-//    matrix_view / matrix_projection 能正常出图（WebGPU 主线 46.4% 非背景像素），
-//    而我们的 uSplat* 用的是**原始 GL 风格投影矩阵**（WebGPU 的 NDC 深度是 0..1，不是 -1..1），
-//    换了 2.24.3 的裁剪语义后整个模型被裁掉 ⇒ 画面全黑（逐 chunk 二分定位到 center/corner）。
-//    引擎的 matrix_projection 已经过 Camera.applyShaderProjectionTransform（含 flipY 与深度重映射），
-//    所以用它才是对的；uSplat* 那几个 uniform 仍由 writeGpuCameraUniforms 喂着，留给其它着色器用。
+//    原先用自有 uniform（uSplatView/uSplatViewProj/uSplatProj）是旧版 WebGPU 下的一种 workaround。
+//    2.24.3 实测：引擎自带 WGSL chunk 用 matrix_view / matrix_projection 能正常出图
+//    （WebGPU 主线 46.4% 非背景像素），且引擎的 matrix_projection 已经过
+//    Camera.applyShaderProjectionTransform（含 flipY 与 WebGPU 深度重映射），所以用它才是对的。
+//    本轮 0% 的真正根因是上面那三个 uniform 没在 chunk 里声明（处理器不重写无声明的 uniform）；
+//    声明补上后全线编译通过 —— 与投影矩阵的数值语义无关，别再往那边查。
+//    uSplat* 那几个 uniform 仍由 writeGpuCameraUniforms 喂着，留给本文件的裁剪盒/拾取等使用。
 fn initCenter(modelCenter: vec3f, center: ptr<function, SplatCenter>) -> bool {
     let modelView: mat4x4f = uniform.matrix_view * applyPaletteTransform(uniform.matrix_model);
     let centerView: vec4f = modelView * vec4f(modelCenter, 1.0);
@@ -883,18 +897,10 @@ uniform minPixelSize: f32;
     uniform antiAliasFilterSize: f32;
 #endif
 
-// ⚠️ playcanvas 2.24.3 新增的两个常量（引擎 gsplatHelpers.js:8-9）—— 必须与引擎一致，
-//    否则边缘/覆盖与引擎默认材质不同：
-//      GSPLAT_LOWPASS = 1.2      协方差对角线的低通（旧版是硬编码 0.3 ⇒ 2.24 的高斯看着更"胖"一点）
-//      GSPLAT_CULL_LOWPASS = 0.3 只用于"最小像素尺寸"剔除判定
-const GSPLAT_LOWPASS: f32 = 1.2;
-const GSPLAT_CULL_LOWPASS: f32 = 0.3;
-
-// 2.24.3 的最小像素剔除判据（引擎 gsplatHelpers.js:10-13）
-fn gsplatFootprintSmallerThan(a: f32, b: f32, c: f32, size: f32) -> bool {
-    let t = size * size * 0.125;
-    return t > 0.5 * (a + c) && (t - a) * (t - c) > b * b;
-}
+// ⚠️ GSPLAT_LOWPASS / GSPLAT_CULL_LOWPASS / gsplatFootprintSmallerThan 已由引擎的
+//    gsplatHelpersVS 提供（gsplatCommonVS 第一个 include，2.24.3 起才有），这里**不能**
+//    再声明 —— 会 "redeclaration of ..." 编译失败（WebGPU 主线 0% 的第二层原因）。
+//    常量语义：GSPLAT_LOWPASS=1.2 / GSPLAT_CULL_LOWPASS=0.3。
 
 // rotation and scale source data are f16; covariance must be f32 to avoid scale^2 overflow
 fn computeCovariance(rotation: half4, scale: half3, covA_ptr: ptr<function, vec3f>, covB_ptr: ptr<function, vec3f>) {
