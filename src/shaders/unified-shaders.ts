@@ -217,7 +217,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
         output.position = vec4f(q * 2.0, 0.0, 1.0);
         output.gaussianUV = half2(0.0, 0.0);
         output.gaussianColor = half4(half(1.0), half(1.0), half(1.0), half(1.0));
-        #ifndef DITHER_NONE
+        // ⚠️ stochastic 模式下 varying 是 stochasticId（u32），没有 id: f32。
+        //    探针分支之前只写 output.id，scene.gsplat.stochastic = true 时会编译失败
+        //    （Dawn: struct member id not found）。
+        #if defined(GSPLAT_STOCHASTIC) && !defined(DITHER_NONE)
+            output.stochasticId = 0u;
+        #elif !defined(DITHER_NONE)
             output.id = 0.0;
         #endif
         return output;
@@ -755,6 +760,11 @@ export function hashSource(text: string): string {
 const unifiedFragmentShader = /* wgsl */ `
 varying gaussianUV: half2;
 varying gaussianColor: half4;
+// stochastic 模式：顶点写的是 splatId（stochasticId），片元用它做逐高斯抖动相位。
+// 与顶点那段同名同类型；GSPLAT_STOCHASTIC 未定义时不参与编译。
+#if defined(GSPLAT_STOCHASTIC) && !defined(DITHER_NONE)
+    varying @interpolate(flat, either) stochasticId: u32;
+#endif
 // 环模式：由顶点算好的环宽（归一化半径）。见 unifiedVertexShader 里 srRingUV 的说明。
 varying @interpolate(flat) srRingUV: f32;
 
@@ -1171,6 +1181,21 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
                 a = 0.6;   // 环带固定亮度：雾也要显示环（环模式的意义就是看清雾的边界）
             }
         }
+        #if defined(GSPLAT_STOCHASTIC) && !defined(DITHER_NONE)
+            // stochastic（运动帧不排序）：引擎把材质 blend 设成 NONE、depthWrite=true，
+            // 不能再靠 alpha 混合，改为按 alpha 做抖动丢弃，通过的点写不透明色。
+            // 噪声用 interleaved gradient noise（与引擎 opacityDither 的 IGN 公式同源）；
+            // 不引用 blueNoiseTex32 —— 自定义片元走的是自写 shaderDesc，不依赖引擎那套自动绑定。
+            let srSid: f32 = f32(stochasticId) * 0.013;
+            let srNp: vec2f = pcPosition.xy + vec2f(srSid, srSid * 1.6180339);
+            let srMagic: vec3f = vec3f(0.06711056, 0.00583715, 52.9829189);
+            var srNoise: f32 = fract(srMagic.z * fract(dot(srNp, srMagic.xy)));
+            srNoise = pow(srNoise, 2.2);
+            if (a <= 0.0 || a < srNoise) {
+                discard;
+            }
+            a = 1.0;
+        #endif
         output.color = vec4f(c * a, a);
         // ===== RT1：选区覆盖（描边 / 衬底后处理的输入）=====
         // 语义与主线片元**逐字对齐**（splat-shader.ts:695-708、splat-shader-wgsl.ts:723-737）：
