@@ -50,3 +50,11 @@ if (engineGsplat) {
 - 不要再使用组件级 `component.splatBudget`（空实现）；场景级真源是 `scene.gsplat.splatBudget`；
 - 2.24.3 的 `lodMode` setter 也是空的、getter 恒返回距离模式（`gsplat-params.js:224-228`），
   升级文档里"选 lodMode"这一条在 2.24.3 上不成立，无需设置。
+
+## 4. 补记（2026-12-15）：接入引擎 octree LOD 后
+
+引擎 octree LOD 已接入 streamed SOG（见 `docs/V4-引擎octree-LOD接入-2026-12-15.md`）。
+`ENGINE_SPLAT_BUDGET` 现为 **4,000,000**（不是本文历史值 1e8），以让引擎的 octree 预算均衡
+真正生效；引擎 2.24.3 的预算只约束 octree 实例，普通 placement 是 fixed，不会被裁。
+运行时覆盖为 `window.__SPLATROOM_ENGINE_SPLAT_BUDGET__`（正数）。本文 §2 的 1e8 验证数据保留为
+历史记录；当前默认预算下的画面回归见新文档 §2。

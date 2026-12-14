@@ -6,6 +6,7 @@ import { Events } from '../core/events';
 import { IndexRanges } from '../core/index-ranges';
 import { renderDiagnostics } from '../core/render-diagnostics';
 import { BrowserFileSystem, MappedReadFileSystem } from '../io/index';
+import { attachEngineOctreeFromFile } from '../lod/engine-octree';
 import { attachLodFromFile } from '../lod/lod-file';
 import { CropBox } from '../scene/crop-box';
 import { ElementType } from '../scene/element';
@@ -352,7 +353,11 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
             // 1.35 亿高斯那档原本要占主线程 50+ 秒（见 HANDOFF 58）。
             const model = await scene.assetLoader.load(
                 filename, fileSystem, animationFrame, undefined, !animationFrame,
-                mainFile.contents ?? null
+                // Multi-file containers resolve sibling files through the file
+                // system; the worker only receives the main Blob and cannot see
+                // them, so it would stall until its watchdog. Let the loader's
+                // main-thread path read the whole container instead.
+                isContainer ? null : (mainFile.contents ?? null)
             );
             if (!model) {
                 // user cancelled the load
@@ -364,7 +369,20 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
             // runtime LOD proxies so the camera switcher uses lighter data at
             // distance (no re-decimation). Best-effort.
             if (isContainer) {
-                void attachLodFromFile(fileSystem, mainFile.filename, model);
+                if (lowerMainFilename === 'lod-meta.json') {
+                    void (async () => {
+                        // WebGPU unified: streamed SOG's own octree is rendered by the
+                        // engine (GSplatOctreeResource) instead of re-materializing
+                        // SplatRoom proxy GSplatData. If that path is unavailable
+                        // (WebGL2 / non-unified / failure), keep the V3 proxy fallback.
+                        const ok = await attachEngineOctreeFromFile(scene, fileSystem, mainFile.filename, model);
+                        if (!ok) {
+                            await attachLodFromFile(fileSystem, mainFile.filename, model);
+                        }
+                    })();
+                } else {
+                    void attachLodFromFile(fileSystem, mainFile.filename, model);
+                }
             }
             // a model that loads but cannot be drawn would otherwise leave an
             // empty viewport with no explanation: check shortly after the load

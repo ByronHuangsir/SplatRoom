@@ -350,12 +350,16 @@ class Scene {
 
         // ⚠️ playcanvas 2.24.3：场景级 splatBudget 默认从 0（不限）变成 1e6，且组件级
         //    splatBudget 的 setter 已是空实现（静默失效，见 gsplat/component.js）。
-        //    本项目的导入预算与 LOD 由自己管（core/splat-tier.ts、lod/），引擎这层不能把
-        //    大模型悄悄裁到 100 万颗。设成 1 亿量级 = 引擎侧不设限；若以后要接引擎的
-        //    octree LOD，再按需调低（splatBudgetMode 默认 TARGET，不是硬上限模式）。
+        //    引擎的预算只约束 octree 实例（普通 placement 是 fixed，不会被裁），所以我们
+        //    接入 engine octree LOD 后可以设一个真实目标预算：大 streamed SOG 在未编辑态
+        //    由引擎按此预算流式升降 LOD。SplatRoom 自己的导入预算/LOD 仍由 core/splat-tier.ts
+        //    与 lod/ 管理；运行时覆盖用 __SPLATROOM_ENGINE_SPLAT_BUDGET__（>0）。
+        //    splatBudgetMode 保持引擎默认 TARGET（按预算尽量抬高质量，不是硬砍）。
         const engineGsplat = (this.app.scene as any).gsplat;
         if (engineGsplat) {
-            engineGsplat.splatBudget = Scene.ENGINE_SPLAT_BUDGET;
+            const budgetOverride = Number((globalThis as any).__SPLATROOM_ENGINE_SPLAT_BUDGET__ ?? 0);
+            engineGsplat.splatBudget = Number.isFinite(budgetOverride) && budgetOverride > 0 ?
+                budgetOverride : Scene.ENGINE_SPLAT_BUDGET;
             // RT1（workBuffer）归 SplatRoom 的描边/衬底：2.24.3 的引擎在
             // SCENE_TEXTURE_DEPTH 开启时也会写 color1（frag/gsplat.js 的
             // writeSceneTextureDepth），与我们的 RT1 语义冲突。本项目不用引擎
@@ -778,6 +782,12 @@ class Scene {
             this.app.renderNextFrame = true;
             this.forceRenderFrames--;
         }
+        // Engine octree LOD loads chunks asynchronously; in on-demand rendering
+        // keep frames coming while an active octree still has pending work so
+        // the engine can poll file resources / apply LOD updates.
+        if (!this.app.renderNextFrame && this.engineOctreeNeedsFrames()) {
+            this.app.renderNextFrame = true;
+        }
         this.forceRender = false;
 
         // raise per-type update events
@@ -838,6 +848,38 @@ class Scene {
     }
 
     /**
+     * Whether any active engine-octree splat still has async streaming work.
+     * Used only to keep frames flowing in on-demand rendering; cheap and safe
+     * when no octree is active.
+     */
+    private engineOctreeNeedsFrames(): boolean {
+        let active = false;
+        const splats = this.getElementsByType(ElementType.splat) as Splat[];
+        for (let i = 0; i < splats.length; i++) {
+            if (splats[i].engineOctreeActive) {
+                active = true;
+                break;
+            }
+        }
+        if (!active) return false;
+        const director: any = (this.app.renderer as any).gsplatDirector;
+        if (!director?.camerasMap) return false;
+        let needs = false;
+        for (const cameraData of director.camerasMap.values()) {
+            for (const layerData of cameraData.layersMap.values()) {
+                const manager = layerData.gsplatManager;
+                if (!manager) continue;
+                if (manager.hasPendingSort || manager.world?.pendingLoadCount > 0 || manager.world?.awaitingLodUpdate) {
+                    needs = true;
+                    break;
+                }
+            }
+            if (needs) break;
+        }
+        return needs;
+    }
+
+    /**
      * V3 runtime LOD: for each splat with proxy levels, compare the camera
      * distance to the model radius and swap to the appropriate level via
      * Splat.applyLod. Only runs while the editor's 'lod.allowProxy' gate
@@ -846,6 +888,10 @@ class Scene {
      */
     private updateLodSwitching() {
         const allow = this.events.invoke('lod.allowProxy') !== false;
+        // engine native octree LOD (streamed SOG, unified/WebGPU): only for an
+        // unedited model in a non-export / non-selection state. When active the
+        // engine streams LOD chunks itself; SplatRoom's proxy switching is skipped.
+        const allowEngineOctree = this.events.invoke('lod.allowEngineOctree') === true;
         const cam = (this.camera as any)?.mainCamera;
         if (!cam) return;
         // M3-3：浏览态把"距离"这一个选择依据扩成"距离 ∪ 帧预算"（取更粗的那个）。
@@ -854,6 +900,14 @@ class Scene {
         const splats = this.getElementsByType(ElementType.splat) as Splat[];
         for (let i = 0; i < splats.length; i++) {
             const s = splats[i];
+            if (s.engineOctreeAsset) {
+                if (s.engineOctreeActive !== allowEngineOctree) {
+                    s.setEngineOctreeActive(allowEngineOctree);
+                }
+                if (allowEngineOctree) {
+                    continue;
+                }
+            }
             if (!allow) {
                 // editing context: never leave a proxy level active
                 if (s.lodLevel !== -1) void s.applyLod(-1);
@@ -1225,9 +1279,10 @@ class Scene {
 
     /**
      * 引擎场景级 splat 预算（playcanvas 2.24.3 默认 1e6；见构造函数里的说明）。
-     * 1 亿量级 = 不限制（本项目最大支持量级），避免大模型被引擎静默裁点。
+     * 只影响 engine octree 实例的流式 LOD，不裁普通 placement。4M 对齐
+     * PlayCanvas viewer 的常规目标预算（桌面 / 性能模式关闭）；覆盖见构造函数。
      */
-    private static readonly ENGINE_SPLAT_BUDGET = 1e8;
+    private static readonly ENGINE_SPLAT_BUDGET = 4_000_000;
 
     /** 当前该施加的阈值（含逃生门）。 */
     private observeMinPixelSize(): number {

@@ -259,6 +259,15 @@ class Splat extends Element {
      * 只发一次 `lod.needs`，用这个标志去重。`setLodAssets()`/`releaseLodAssets()` 会复位。
      */
     _lodBuildRequested = false;
+
+    // ---- engine octree LOD (streamed SOG, WebGPU unified only) ----------------
+    // An alternative render asset backed by the engine's GSplatOctreeResource.
+    // The editable base asset/data above stays untouched; Scene swaps the
+    // component's asset to this one only while the model is pristine (no edits,
+    // no selection) so state/transform row mapping cannot disagree with chunks.
+    engineOctreeAsset: Asset | null = null;
+    /** true when the component currently renders the engine octree asset. */
+    engineOctreeActive = false;
     // 一次性告警标记：主相机引用缺失（排序兜底无法取相机姿态）只提示一次。
     // 避免每帧刷屏。见 onPreRender() 里的主相机缺失兜底分支。
     _warnedNoMainCam = false;
@@ -879,6 +888,10 @@ class Splat extends Element {
     // asset —e.g. an undo/redo op swapping between its two snapshots —so the
     // reverse step can bind it again.
     async replaceData(asset: Asset, keepPrevious = false, keepLodAssets = false) {
+        // Data replacement invalidates any engine-octree asset built from the
+        // previous data. Release it (swapping the component back to the base
+        // asset first) before binding the replacement.
+        this.releaseEngineOctree();
         // 2026-10-20 审查修复：换数据后旧代理层**内容已过期**（是换之前的几何），必须作废 ——
         // 否则浏览拉远会显示换数据前的画面，`applyLod(-1)` 会去 bind 一个已被 unload 的 asset
         // （bindAsset 抛 TypeError 被吞成"切换失败"，用户卡在代理层）。
@@ -1135,6 +1148,68 @@ class Splat extends Element {
         this._lodBuildRequested = false;
         // base 引用也要断：它多半跟着上一份数据走，留着会被 applyLod(-1) 拿去 bind 一个已 unload 的 asset
         this._lodBaseAsset = null;
+    }
+
+    /**
+     * Attach a WebGPU streamed-SOG octree render asset (from
+     * `src/lod/engine-octree.ts`). This does not change `splatData`/`asset`:
+     * the engine octree is an alternative *render* asset swapped in by
+     * `setEngineOctreeActive` while the model is pristine.
+     */
+    setEngineOctreeAsset(asset: Asset | null) {
+        if (this.engineOctreeActive) {
+            this.setEngineOctreeActive(false);
+        }
+        const old = this.engineOctreeAsset;
+        this.engineOctreeAsset = asset;
+        if (old && old !== asset) {
+            try {
+                old.registry?.remove(old);
+                old.unload();
+            } catch { /* best-effort */ }
+        }
+        this.scene.forceRender = true;
+    }
+
+    /**
+     * Show/hide the engine octree asset by swapping the gsplat component's
+     * asset. Only the engine's rendering resource changes; base `splatData`,
+     * state/transform textures and the SplatRoom proxy system stay intact.
+     */
+    setEngineOctreeActive(active: boolean): boolean {
+        const comp = this.entity?.gsplat;
+        if (!this.engineOctreeAsset || !comp) {
+            return false;
+        }
+        if (this.engineOctreeActive === active) {
+            return false;
+        }
+        const target = active ? this.engineOctreeAsset : this.asset;
+        if (!target) {
+            return false;
+        }
+        comp.asset = target;
+        this.engineOctreeActive = active;
+        // 让 Scene.updateLodSwitching 冷却一下，避免同一帧又走 SplatRoom 代理切换。
+        this._lodLastSwitchAt = performance.now();
+        this.scene.forceRender = true;
+        this.scene.requestFrames(4);
+        return true;
+    }
+
+    /** Drop the engine octree asset (data replaced / element removed). */
+    releaseEngineOctree() {
+        if (this.engineOctreeActive) {
+            this.setEngineOctreeActive(false);
+        }
+        const asset = this.engineOctreeAsset;
+        this.engineOctreeAsset = null;
+        if (asset) {
+            try {
+                asset.registry?.remove(asset);
+                asset.unload();
+            } catch { /* best-effort */ }
+        }
     }
 
     /**
@@ -1406,6 +1481,10 @@ class Splat extends Element {
         this.scene.events.off('view.bands', this.rebuildMaterial, this);
         // unified 通路下没有 instance（见 add() 里的说明），整体可选链
         (this.entity.gsplat.instance as any)?.sorter?.off('updated', this._onSortUpdated, this);
+
+        // Switch back to the editable base asset first, then drop the engine
+        // octree resource/loader (its async chunk resources are owned by it).
+        this.releaseEngineOctree();
 
         this.scene.contentRoot.removeChild(this.entity);
         this.scene.boundDirty = true;

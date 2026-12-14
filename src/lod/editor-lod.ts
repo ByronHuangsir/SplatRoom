@@ -96,9 +96,14 @@ export const registerLodEvents = (
         const scene = getScene();
         if (!scene) return;
         const splats = scene.getElementsByType(ElementType.splat) as Splat[];
+        const activeOctree = splats.filter(s => s.engineOctreeActive);
         const pending = splats.filter(s => s.lodLevel !== -1);
-        if (pending.length === 0) return;
+        if (activeOctree.length === 0 && pending.length === 0) return;
         scene.requestFrames(12);
+        // 引擎 octree 是替代显示；编辑/导出前必须先切回可编辑的 base asset。
+        for (const s of activeOctree) {
+            s.setEngineOctreeActive(false);
+        }
         for (const s of pending) await s.applyLod(-1);
     };
     events.function('edit.beforeApply', restoreFullResolution);
@@ -136,6 +141,17 @@ export const registerLodEvents = (
         // ⚠️ `selection.splats` 返回的是 **boolean**（"有没有选中"），不是数组 ——
         // 旧代码 `selection.length > 0` 对 boolean 恒为 undefined，这道门从来没生效过（2026-10-20 修复）。
         if (events.invoke('selection.splats') === true) return false;
+        return true;
+    });
+
+    // 引擎 native octree LOD（streamed SOG）的准入。它比 SplatRoom 自己的代理层更严格：
+    // 引擎按 manifest 的 chunk 行号/流式 LOD 渲染，而我们的 state（选中/锁定/删除）和
+    // 每 splat 变换纹理是按 base 数据行号建的 ⇒ 只允许**未编辑过**的原始模型。
+    // 有选区/正在导出/撤销重做/自动 LOD 关闭时，同样退回 base（或 SplatRoom 代理层）。
+    events.function('lod.allowEngineOctree', () => {
+        if ((globalThis as any).__SPLATROOM_ENGINE_OCTREE__ === false) return false;
+        if (events.invoke('lod.allowProxy') !== true) return false;
+        if (editHistory.canUndo()) return false;
         return true;
     });
 
