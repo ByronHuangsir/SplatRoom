@@ -929,33 +929,48 @@ if (fs.existsSync(hybrid14)) {
     } else {
         // ⚠️ 2.24.3 重锚：`computeDistanceRange` 的返回值改成**解构赋值**（括号包裹），
         //    且 `radixBits` 不再是局部变量（改成 `gpuSorter.radixBits`）；新增 `stochastic`。
+        //
+        // ⚠️⚠️ 2.24.3 的**作用域陷阱**（2026-12-14 实测踩到，每帧 `ReferenceError: srSortDbg is
+        //    not defined` ⇒ 渲染循环被打断、unified 通路一个像素都出不来）：
+        //    2.21.3 里 `const { minDist, maxDist } = this.computeDistanceRange(...)` 在**函数体顶层**，
+        //    2.24.3 把同样的解构赋值搬进了 `if (!stochastic) { ... }` 块里 —— 于是把
+        //    `const srSortDbg = ...` 挂在它后面就会被困在块作用域，而下面 sortIndirect 那句
+        //    `!(srSortDbg && srSortDbg.keepKeys)` 在**函数体顶层**使用 ⇒ ReferenceError。
+        //    修法：声明提到函数顶层（挂在 `let maxDist = 1;` 之后），填充块仍留在数据算出来的地方。
+        const anchorDecl14 = '\t\tlet maxDist = 1;';
         const anchorParams14 = '\t\t\t({ minDist, maxDist } = this.computeDistanceRange(worldState, cameraNode, params.radialSorting));';
         const anchorDestructive14 = '\t\t\tvoid 0,\n\t\t\tfalse,\n\t\t\ttrue\n\t\t\t// destructiveKeys: projector overwrites sortKeys each frame before the sort';
+        const okD14 = hy14.includes(anchorDecl14);
         const okP14 = hy14.includes(anchorParams14);
-        const okD14 = hy14.includes(anchorDestructive14);
-        if (!okP14 || !okD14) {
-            console.log('[FAIL] Patch 14: hybrid anchors not found (params=' + okP14 + ' destructive=' + okD14 + ') - skipping');
+        const okX14 = hy14.includes(anchorDestructive14);
+        if (!okD14 || !okP14 || !okX14) {
+            console.log('[FAIL] Patch 14: hybrid anchors not found (decl=' + okD14 + ' params=' + okP14 + ' destructive=' + okX14 + ') - skipping');
             process.exitCode = 1;
         } else {
-            hy14 = hy14.replace(anchorParams14, anchorParams14 + '\n' +
+            // 声明提到函数顶层（避开 2.24.3 的 if (!stochastic) 块作用域）
+            hy14 = hy14.replace(anchorDecl14, anchorDecl14 + '\n' +
                 '\t\t// ' + srMarker14 + '：排序自检钩子（默认关闭 ⇒ 每帧只有一次属性读取的开销）。\n' +
-                '\t\tconst srSortDbg = typeof globalThis !== \'undefined\' ? globalThis.__SPLATROOM_SORT_DEBUG__ : null;\n' +
-                '\t\tif (srSortDbg) {\n' +
-                '\t\t\tconst srCamPos = cameraNode.getPosition();\n' +
-                '\t\t\tconst srCamFwd = cameraNode.forward;\n' +
-                '\t\t\tsrSortDbg.renderer = this;\n' +
-                '\t\t\tsrSortDbg.last = {\n' +
-                '\t\t\t\tminDist, maxDist, range: maxDist - minDist,\n' +
-                '\t\t\t\tinvRange: maxDist > minDist ? 1 / (maxDist - minDist) : 1,\n' +
-                '\t\t\t\tnumBits: roundedNumBits, radixBits: gpuSorter.radixBits, elementCount,\n' +
-                '\t\t\t\tradialSort: !!params.radialSorting, srReuse: !!srReuse,\n' +
-                '\t\t\t\tstochastic: !!params.stochastic,\n' +
-                '\t\t\t\tviewportWidth, viewportHeight, alphaClip,\n' +
-                '\t\t\t\tcameraPos: [srCamPos.x, srCamPos.y, srCamPos.z],\n' +
-                '\t\t\t\tcameraDir: [srCamFwd.x, srCamFwd.y, srCamFwd.z],\n' +
-                '\t\t\t\tcacheStride: this._cacheStride\n' +
-                '\t\t\t};\n' +
-                '\t\t}');
+                '\t\t// ⚠️ 声明必须在**函数顶层**：填充块在 if (!stochastic) 里（2.24.3 把距离解构搬进去了），\n' +
+                '\t\t// 而 sortIndirect 那句 !(srSortDbg && …) 在顶层用 —— 声明放进块里就每帧 ReferenceError。\n' +
+                '\t\tconst srSortDbg = typeof globalThis !== \'undefined\' ? globalThis.__SPLATROOM_SORT_DEBUG__ : null;');
+            // 填充块留在数据算出来的位置
+            hy14 = hy14.replace(anchorParams14, anchorParams14 + '\n' +
+                '\t\t\tif (srSortDbg) {\n' +
+                '\t\t\t\tconst srCamPos = cameraNode.getPosition();\n' +
+                '\t\t\t\tconst srCamFwd = cameraNode.forward;\n' +
+                '\t\t\t\tsrSortDbg.renderer = this;\n' +
+                '\t\t\t\tsrSortDbg.last = {\n' +
+                '\t\t\t\t\tminDist, maxDist, range: maxDist - minDist,\n' +
+                '\t\t\t\t\tinvRange: maxDist > minDist ? 1 / (maxDist - minDist) : 1,\n' +
+                '\t\t\t\t\tnumBits: roundedNumBits, radixBits: gpuSorter.radixBits, elementCount,\n' +
+                '\t\t\t\t\tradialSort: !!params.radialSorting, srReuse: !!srReuse,\n' +
+                '\t\t\t\t\tstochastic: !!params.stochastic,\n' +
+                '\t\t\t\t\tviewportWidth, viewportHeight, alphaClip,\n' +
+                '\t\t\t\t\tcameraPos: [srCamPos.x, srCamPos.y, srCamPos.z],\n' +
+                '\t\t\t\t\tcameraDir: [srCamFwd.x, srCamFwd.y, srCamFwd.z],\n' +
+                '\t\t\t\t\tcacheStride: this._cacheStride\n' +
+                '\t\t\t\t};\n' +
+                '\t\t\t}');
             hy14 = hy14.replace(anchorDestructive14,
                 '\t\t\tvoid 0,\n\t\t\tfalse,\n' +
                 '\t\t\t// ' + srMarker14 + '：自检打开时让排序**不原地破坏** sortKeys（多一份键副本），\n' +
