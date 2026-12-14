@@ -1,5 +1,8 @@
 # 上游对比：SuperSplat 3.3.0 渲染通路 vs SplatRoomV3 本地 fork
 
+> ⚠️ **2026-12-14 更正**：本文的对比基线是 SuperSplat 3.3.0 / playcanvas 2.22.1，**已过期**。上游最新为 SuperSplat v3.10.2、playcanvas 2.24.3（2.24.4）；升级目标已改为 2.24.3，补丁锚点体检与取舍见 `docs/上游对齐-SuperSplat3.10.2与playcanvas2.24.3-2026-12-14.md`。
+
+
 - 日期：2026-11-19
 - 范围：**只读源码对比**。未运行任何 build / npm / git 网络操作。
 - LOCAL = `SplatRoomV3-0`（playcanvas 2.21.3 + 引擎源码补丁；应用层自有 WebGL2 per-instance 主线与 WebGPU `unified` 通路）
