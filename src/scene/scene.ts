@@ -348,6 +348,16 @@ class Scene {
         this.app._allowResize = false;
         this.app.scene.clusteredLightingEnabled = false;
 
+        // ⚠️ playcanvas 2.24.3：场景级 splatBudget 默认从 0（不限）变成 1e6，且组件级
+        //    splatBudget 的 setter 已是空实现（静默失效，见 gsplat/component.js）。
+        //    本项目的导入预算与 LOD 由自己管（core/splat-tier.ts、lod/），引擎这层不能把
+        //    大模型悄悄裁到 100 万颗。设成 1 亿量级 = 引擎侧不设限；若以后要接引擎的
+        //    octree LOD，再按需调低（splatBudgetMode 默认 TARGET，不是硬上限模式）。
+        const engineGsplat = (this.app.scene as any).gsplat;
+        if (engineGsplat) {
+            engineGsplat.splatBudget = Scene.ENGINE_SPLAT_BUDGET;
+        }
+
         // hack: disable lightmapper first bake until we expose option for this
         // @ts-ignore
         this.app.off('prerender', this.app._firstBake, this.app);
@@ -1206,6 +1216,12 @@ class Scene {
     private static readonly MIN_PIXEL_SIZE_ENGINE_DEFAULT = 2;
     private static readonly MIN_PIXEL_SIZE_OBSERVE = 1;
     private _appliedMinPixelSize = NaN;
+
+    /**
+     * 引擎场景级 splat 预算（playcanvas 2.24.3 默认 1e6；见构造函数里的说明）。
+     * 1 亿量级 = 不限制（本项目最大支持量级），避免大模型被引擎静默裁点。
+     */
+    private static readonly ENGINE_SPLAT_BUDGET = 1e8;
 
     /** 当前该施加的阈值（含逃生门）。 */
     private observeMinPixelSize(): number {
