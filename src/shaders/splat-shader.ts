@@ -774,6 +774,12 @@ bool initCenter(vec3 modelCenter, inout SplatCenter center) {
 
         center.proj = centerProj;
         center.projMat00 = matrix_projection[0][0];
+        // ⚠️ playcanvas 2.24.3：SplatCenter 多了 projMat11，引擎 GLSL 的
+        //    gsplatCorner.js 现在按逐轴 focal = viewport.xy * vec2(projMat00, projMat11)
+        //    算雅可比（与 WGSL 孪生同步改）。这里不赋值 ⇒ 该字段是未初始化的
+        //    inout 局部变量，WebGL2 主线的协方差投影/最小像素剔除会用垃圾值
+        //    （实测表现为覆盖异常、排序夹具出图混杂）。与 WGSL 的 gsplatCenterWGSL 对齐。
+        center.projMat11 = matrix_projection[1][1];
 
     #endif
 
