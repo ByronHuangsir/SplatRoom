@@ -356,6 +356,12 @@ class Scene {
         const engineGsplat = (this.app.scene as any).gsplat;
         if (engineGsplat) {
             engineGsplat.splatBudget = Scene.ENGINE_SPLAT_BUDGET;
+            // RT1（workBuffer）归 SplatRoom 的描边/衬底：2.24.3 的引擎在
+            // SCENE_TEXTURE_DEPTH 开启时也会写 color1（frag/gsplat.js 的
+            // writeSceneTextureDepth），与我们的 RT1 语义冲突。本项目不用引擎
+            // CameraFrame 的 scene depth，这里显式关掉，防止宿主把 sceneTextures
+            // 喂进相机后两个消费者抢同一个槽（默认本就是 false，写明是裁决）。
+            engineGsplat.sceneDepthWrite = false;
         }
 
         // hack: disable lightmapper first bake until we expose option for this
