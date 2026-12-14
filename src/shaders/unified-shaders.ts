@@ -4,15 +4,27 @@
  * ## 顶点
  *
  * `unifiedVertexShader` 是引擎 `gsplatHybridVS` 的**逐字拷贝**
- * （playcanvas 2.21.3 / build/playcanvas.mjs 的 `gsplatHybrid_default`）。
+ * （**playcanvas 2.24.3** / build/playcanvas/src/scene/shader-lib/wgsl/chunks/gsplat/vert/gsplatHybrid.js）。
  * 为什么抄而不是引用：引擎没有把 chunk 源码导出成可直接 import 的常量，
  * 而 hybrid 的顶点逻辑（从 `sortedIndices` / `projCache` 两个 storage buffer 取数据）
  * 与我们 per-instance 那套（顶点属性 + 贴图）完全不同，没有复用可能。
- * 抄一份的好处是我们可以在里面加东西（变换调色板、散射位移等后续阶段）。
+ * 抄一份的好处是我们可以在里面加东西（状态、裁剪盒、环、中心点、粒子特效）。
  *
- * ⚠️ 升级 playcanvas 时必须重新核对这一份：
- *   node _tmp/extract-engine-chunk.cjs gsplatHybrid_default
- * 会把它从当前引擎包里抽出来做 diff。
+ * ⚠️ 升级 playcanvas 时必须重新核对这一份。**2026-12-14 随 2.21.3 → 2.24.3 重抽**，
+ *    相对旧版搬了 7 处（逐条对齐 2.24.3 的 vert/gsplatHybrid.js）：
+ *      1. 新增 `uniform projectionFlipY: f32`，`output.position.y *= projectionFlipY`
+ *         （翻转约定从 renderTarget.flipY 搬到顶点；我们走 RENDERTARGET_ORIGIN_NATIVE ⇒ +1）
+ *      2. `GSPLAT_STOCHASTIC`：`cacheIdx = order` + `stochasticId` varying（现状未启用该模式）
+ *      3. varyings：`id: f32` 与 `stochasticId` 二选一；`vPickId` 改 `@interpolate(flat, either)`
+ *      4. XR 分支 alpha 是平方根编码：`alphaRoot = 1.25*rgba.a; alpha = alphaRoot^2`
+ *      5. alpha>1 的"平台核"：`gsplatPlateauCore(f32(alpha))` 参与 clip 与 shapeAlpha
+ *      6. clip 公式里 `log(min(alpha,1)/alphaClip)`（旧版是 `log(alpha/alphaClip)`），clip 变 f32
+ *      7. `gaussianColor` 的 alpha 与我们的调色链入口都改用 `shapeAlpha`；
+ *         `output.id` 只在 `!DITHER_NONE && !GSPLAT_STOCHASTIC` 时写；
+ *         `vLinearDepth` 的守卫加 `SCENE_TEXTURE_DEPTH`
+ *    ⚠️ 同批**未**搬的（属于主线 WGSL 孪生 `splat-shader-wgsl.ts`，下次做）：
+ *       2.24.3 的 `vert/gsplatCenter.js` / `vert/gsplatCorner.js` 也变了（逐轴 focal、
+ *       `J[1] *= sign(projMat11)`、`lowpass`/`GSPLAT_AA_MIXED` 抗锯齿、cull 早退）。
  *
  * ## 片元（当前阶段）
  *
@@ -38,6 +50,10 @@ const unifiedVertexShader = /* wgsl */ `
 #endif
 attribute vertex_position: vec3f;
 uniform viewport_size: vec4f;
+// ⚠️ playcanvas 2.22+ 新增：翻转从 renderTarget.flipY 迁到顶点这里（乘在 y 上）。
+//   见 2.24.3 的 vert/gsplatHybrid.js:9,114。我们的 renderTarget 用 RENDERTARGET_ORIGIN_NATIVE
+//   ⇒ engine 侧的 projectionFlipY = +1（不翻转），与升级前 flipY:false 行为一致。
+uniform projectionFlipY: f32;
 uniform clipToViewZ: vec4f;
 #ifdef GSPLAT_XR
     uniform view_index: u32;
@@ -53,14 +69,20 @@ var<storage, read> projCache: array<u32>;
 var<storage, read> numSplatsStorage: array<u32>;
 varying gaussianUV: half2;
 varying gaussianColor: half4;
-#ifndef DITHER_NONE
+// ⚠️ playcanvas 2.24 起：引擎内建 GSPLAT_STOCHASTIC（运动帧不排序，用抖动 id 代替次序），
+//    该模式下 varying 从 id: f32 换成 stochasticId: u32（flat, either）。
+//    我们目前**不**驱动 stochastic（复用策略仍由 Patch 7/16 管），但两个分支都要写齐，
+//    否则一旦启用就会编译失败（管线无效 ⇒ 整帧零图元）。
+#if defined(GSPLAT_STOCHASTIC) && !defined(DITHER_NONE)
+    varying @interpolate(flat, either) stochasticId: u32;
+#elif !defined(DITHER_NONE)
     varying id: f32;
 #endif
-#ifdef PREPASS_PASS
+#if defined(PREPASS_PASS) || defined(SCENE_TEXTURE_DEPTH)
     varying vLinearDepth: f32;
 #endif
 #if defined(GSPLAT_UNIFIED_ID) && defined(PICK_PASS)
-    varying @interpolate(flat) vPickId: u32;
+    varying @interpolate(flat, either) vPickId: u32;
 #endif
 #ifdef GSPLAT_OVERDRAW
     uniform colorRampIntensity: f32;
@@ -206,7 +228,16 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
         output.position = discardVec;
         return output;
     }
-    let cacheIdx = sortedIndices[order];
+    // ⚠️ playcanvas 2.24：stochastic 模式下不查排序表（cacheIdx = order），
+    //    但把 sortedIndices[order]（投影器写进去的 splatId）交给片元当抖动 id。
+    #ifdef GSPLAT_STOCHASTIC
+        let cacheIdx = order;
+        #ifndef DITHER_NONE
+            output.stochasticId = sortedIndices[order];
+        #endif
+    #else
+        let cacheIdx = sortedIndices[order];
+    #endif
     let base = cacheIdx * {CACHE_STRIDE}u;
     #ifdef GSPLAT_XR
         let off = uniform.view_index * 2u;
@@ -220,7 +251,9 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
         let v1 = unpack2x16float(projCache[base + 5u]);
         let v2 = unpack2x16float(projCache[base + 6u]);
         let rgba = unpack4x8unorm(projCache[base + 7u]);
-        let alpha = half(rgba.a);
+        // ⚠️ playcanvas 2.24：XR 分支的 alpha 是**平方根编码**（1.25*sqrt(a) 打包）⇒ 解码要平方。
+        let alphaRoot = 1.25 * rgba.a;
+        let alpha = half(alphaRoot * alphaRoot);
         var clr: half4 = half4(half(rgba.r), half(rgba.g), half(rgba.b), alpha);
     #else
         let proj = vec4f(
@@ -384,10 +417,23 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     #else
         let alphaClipValue = half(uniform.alphaClipForward);
     #endif
-    let clip = min(half(1.0), sqrt(max(half(0.0), log(alpha / alphaClipValue))) * half(0.5));
-    var cornerClipped = cornerUV * f32(clip);
+    // ⚠️ playcanvas 2.24：alpha 的裁剪半径与"形状 alpha"分家 ——
+    //   alpha > 1 时（多 splat 叠加过冲）先给一个平台核 gsplatPlateauCore，
+    //   clip 从核往外按 log 衰减，gaussianColor 的 alpha 用 shapeAlpha（1 + core）而不是 alpha。
+    //   逐字对齐 2.24.3 vert/gsplatHybrid.js:102-114,129-133；否则边缘/半透明观感与引擎默认材质不一致。
+    //   注：clip 从 half 变 f32（引擎同一处），下面的 cornerClipped 相应地不再需要 f32() 转换。
+    var clip = f32(min(half(1.0), sqrt(max(half(0.0), log(min(alpha, half(1.0)) / alphaClipValue))) * half(0.5)));
+    var shapeAlpha = alpha;
+    if (alpha > half(1.0)) {
+        let core = gsplatPlateauCore(f32(alpha));
+        clip = core + (1.0 - core) * clip;
+        shapeAlpha = half(1.0 + core);
+    }
+    var cornerClipped = cornerUV * clip;
     // 环模式：不按 alphaClip 收缩四边形，用完整足迹。否则半透明高斯（clip<1）的
     // 环带外沿会被剪到四边形之外，环画不全（supersplat 的环始终覆盖完整足迹）。
+    // ⚠️ 2026-12-14（2.24.3）：注意这里**同时**绕过了上面那段 plateau 核的收缩 ——
+    //    环模式下 cornerUV 原样铺满四边形是刻意行为（见 2026-10-24「环画在每一个高斯上」）。
     if (uniform.srRingSize > 0.0) {
         cornerClipped = cornerUV;
     }
@@ -418,7 +464,10 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     let c = vec2f(srEffProj.w) * uniform.viewport_size.zw;
     let pixelOffset = cornerClipped.x * v1 + cornerClipped.y * v2;
     let clipOffset = pixelOffset * c;
-    output.position = srEffProj + vec4f(clipOffset, 0.0, 0.0);
+    // ⚠️ playcanvas 2.24：y 轴翻转改由顶点做（projectionFlipY = ±1），
+    //    取值来自 renderTarget 的 origin（我们走 RENDERTARGET_ORIGIN_NATIVE ⇒ +1）。
+    let pos = srEffProj + vec4f(clipOffset, 0.0, 0.0);
+    output.position = vec4f(pos.x, pos.y * uniform.projectionFlipY, pos.z, pos.w);
     // 裁剪盒：把**这一个角**的 clip 位置换算到盒局部，片元在其上插值 ⇒ 逐像素的盒局部坐标
     // （≈ 主线那种"每个片元判内外"的语义）。
     // ⚠️ 必须用**角的**位置、不能用 splat 中心的：用中心的话四个角同值 ⇒ 退化成"按 splat 硬切"，
@@ -462,7 +511,7 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     #ifdef GSPLAT_OVERDRAW
         let t: f32 = clamp(viewDepth / 20.0, 0.0, 1.0);
         let rampColor: vec3f = textureSampleLevel(colorRamp, colorRampSampler, vec2f(t, 0.5), 0.0).rgb;
-        let outAlpha = alpha * half(1.0 / 32.0) * half(uniform.colorRampIntensity);
+        let outAlpha = min(alpha, half(1.0)) * half(1.0 / 32.0) * half(uniform.colorRampIntensity);
         output.gaussianColor = half4(half3(rampColor), outAlpha);
     #else
         // ===== 我们自己的调色（**与 per-instance 顶点逐字同一套**，见 splat-shader-wgsl.ts:341-396）=====
@@ -474,7 +523,10 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
         // ⚠️ clr 是 **half4**、alpha 是 **half**，而我们的调色参数是 f32 —— 必须显式转换。
         // 实测踩过：写成 vec4f(clr.xyz, alpha) 会报
         //   no matching constructor for 'vec4<f32>(vec3<f16>, f16)' ⇒ 编译失败 ⇒ 管线无效 ⇒ 整帧被丢弃。
-        var tinted: vec4f = vec4f(vec3f(clr.xyz), f32(alpha));
+        // ⚠️ playcanvas 2.24：这里用 shapeAlpha（= alpha，alpha>1 时 = 1+core）——引擎默认片元
+        //    写入 gaussianColor 的也是 shapeAlpha；用 alpha 会让"过冲高斯"的透明度与引擎不一致。
+        //    中性参数（clrScale.w = 1）时 gradedAlpha == shapeAlpha，与引擎默认逐像素等价。
+        var tinted: vec4f = vec4f(vec3f(clr.xyz), f32(shapeAlpha));
         tinted = tinted * uniform.clrScale + vec4f(uniform.clrOffset, 0.0);
         #ifndef PICK_PASS
             if (uniform.uCurveEnabled > 0.5) {
@@ -488,10 +540,10 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
             gradedAlpha
         );
     #endif
-    #ifndef DITHER_NONE
+    #if !defined(DITHER_NONE) && !defined(GSPLAT_STOCHASTIC)
         output.id = f32(cacheIdx);
     #endif
-    #ifdef PREPASS_PASS
+    #if defined(PREPASS_PASS) || defined(SCENE_TEXTURE_DEPTH)
         output.vLinearDepth = viewDepth;
     #endif
     #if defined(GSPLAT_UNIFIED_ID) && defined(PICK_PASS)
