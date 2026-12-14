@@ -1093,4 +1093,91 @@ if (fs.existsSync(projChunk15) && fs.existsSync(hybrid15)) {
     }
 }
 
+// Patch 16（**升级前置补丁**，2026-11-19）：给 Patch 7 的复用键补「LOD 指纹」+ 复用自检
+//
+// 为什么（升到 playcanvas 2.22+ 前必须）：
+//   2.22 起 `GSplatWorld.update()` 每帧都可能跑预算均衡（gsplat-world.js 的 `_enforceBudget`），
+//   LOD 换层会改 work buffer 的内容。当前复用判据只靠 `worldState.version` /
+//   `totalActiveSplats` / 缓冲对象身份 —— 按 2.22.1 源码，预算变动确实会让 `_updateWorldState()`
+//   递增版本号（所以**理论上已经覆盖**）；但那是"靠上游实现细节"的间接保证。
+//   一旦 2.23+ 把 LOD 选择改成"距离-only"，或某次重构只换内容不换版本号，
+//   我们就会静默复用旧次序（表现为"移动时消失/错乱"，且极难与旧 bug 区分）。
+//   ⇒ 把 LOD 指纹显式写进复用条件，并在"本该复用但指纹变了"时拒用 + 一次性告警。
+//
+// 指纹只用两个版本（2.21.3 / 2.22.1）都有的 worldState 字段：textureSize / totalIntervals /
+// totalActiveSplats / boundsGroups.length。注意 hybrid renderer **没有** this.scene，
+// 所以不要往这里塞 scene.gsplat.splatBudget（那是 undefined）。
+//
+// 依赖：Patch 7 已注入的文本。Patch 7 失配 ⇒ 本补丁也会明确报 FAIL（不会静默漏掉）。
+const lodMarker16 = 'SplatRoom patch 16';
+const patch16Enabled = process.env.SPLATROOM_PATCH16 !== '0';
+
+if (!patch16Enabled) {
+    console.log('[SKIP] Patch 16: disabled by SPLATROOM_PATCH16=0');
+} else if (fs.existsSync(hybridPath)) {
+    let hy16 = fs.readFileSync(hybridPath, 'utf8');
+    if (hy16.includes(lodMarker16)) {
+        console.log('[OK] Patch 16 already applied: LOD fingerprint in the reuse key + reuse self-check');
+    } else {
+        // 16a: 复用键加 srLod / srLodSame
+        const reuseFrom16 = [
+            '\t\tconst srReuse = !sortNeeded && !!this._srSortedIndices && !!worldState.sortedBefore &&',
+            '\t\t\tworldState.version === world.currentVersion && this._srSortKey === srSortKey &&'
+        ].join('\n');
+        const reuseTo16 = [
+            '\t\t// ' + lodMarker16 + '（升级前置）：把「LOD 指纹」显式写进复用条件。',
+            '\t\t// 2.22 起预算均衡每帧都可能换层（改 work buffer 内容）；只比 worldState.version 是',
+            '\t\t// "间接保证"，这里改成直接比对，配下方"本该复用却指纹变了"的自检告警。',
+            '\t\tconst srLod = worldState.textureSize + ":" + worldState.totalIntervals + ":" +',
+            '\t\t\tworldState.totalActiveSplats + ":" + worldState.boundsGroups.length;',
+            '\t\tconst srLodSame = this._srLod === srLod;',
+            '\t\tconst srReuse = !sortNeeded && !!this._srSortedIndices && !!worldState.sortedBefore &&',
+            '\t\t\tworldState.version === world.currentVersion && this._srSortKey === srSortKey && srLodSame &&'
+        ].join('\n');
+        // 16b: 自检告警 + 复用统计钩子（挂在 srReuse 语句尾行之前）
+        const bufFrom16 = '\t\t\tthis._srBuffer === world.workBuffer && this._srProjCache === this.projector.projCache;';
+        const bufTo16 = [
+            '\t\t\tthis._srBuffer === world.workBuffer && this._srProjCache === this.projector.projCache;',
+            '\t\t// ' + lodMarker16 + '：自检 —— 本该复用（sortNeeded=false、版本与键全同）但 LOD 指纹变了：',
+            '\t\t// 拒用 + 告警一次。有这条，"静默画旧次序"就变成看得见的一次警告。',
+            '\t\tif (this._srLod !== undefined && !srLodSame && !sortNeeded &&',
+            '\t\t\tworldState.version === world.currentVersion && this._srSortKey === srSortKey) {',
+            '\t\t\tif (!this._srLodWarned) {',
+            '\t\t\t\tthis._srLodWarned = true;',
+            '\t\t\t\tconsole.warn("[SplatRoom patch 16] LOD fingerprint changed without a world version bump - reuse refused:", this._srLod, "->", srLod);',
+            '\t\t\t}',
+            '\t\t}',
+            '\t\t// 探针钩子：`globalThis.__SPLATROOM_REUSE_STATS__ = {}` 后逐帧累加复用/全量次数。',
+            '\t\tconst srDbg16 = typeof globalThis !== "undefined" ? globalThis.__SPLATROOM_REUSE_STATS__ : null;',
+            '\t\tif (srDbg16) {',
+            '\t\t\tsrDbg16.reuse = (srDbg16.reuse ?? 0) + (srReuse ? 1 : 0);',
+            '\t\t\tsrDbg16.full = (srDbg16.full ?? 0) + (srReuse ? 0 : 1);',
+            '\t\t\tsrDbg16.lod = srLod;',
+            '\t\t\tsrDbg16.reuseRefused = (srDbg16.reuseRefused ?? 0) + (this._srLod !== undefined && !srLodSame && !sortNeeded ? 1 : 0);',
+            '\t\t}'
+        ].join('\n');
+        // 16c: 把指纹写进缓存（与 _srSortKey 同寿命）
+        const cacheFrom16 = '\t\tthis._srProjCache = this.projector.projCache;';
+        const cacheTo16 = [
+            '\t\tthis._srProjCache = this.projector.projCache;',
+            '\t\tthis._srLod = srLod;'
+        ].join('\n');
+        const c16 = (s, n) => s.split(n).length - 1;
+        const probs16 = [];
+        if (c16(hy16, reuseFrom16) !== 1) probs16.push('reuse=' + c16(hy16, reuseFrom16));
+        if (c16(hy16, bufFrom16) !== 1) probs16.push('buf=' + c16(hy16, bufFrom16));
+        if (c16(hy16, cacheFrom16) !== 1) probs16.push('cache=' + c16(hy16, cacheFrom16));
+        if (probs16.length) {
+            console.log('[FAIL] Patch 16: anchors not unique/missing (' + probs16.join(' ') + ') - LOD fingerprint NOT added');
+            process.exitCode = 1;
+        } else {
+            hy16 = hy16.replace(reuseFrom16, reuseTo16).replace(bufFrom16, bufTo16).replace(cacheFrom16, cacheTo16);
+            fs.writeFileSync(hybridPath, hy16);
+            console.log('[APPLIED] Patch 16: LOD fingerprint in the reuse key + reuse self-check');
+        }
+    }
+} else {
+    console.log('[SKIP] Patch 16: hybrid renderer not found');
+}
+
 console.log('[SplatRoom] Patches complete.');
