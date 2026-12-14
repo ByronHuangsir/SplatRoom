@@ -426,12 +426,27 @@ class Splat extends Element {
             // the WebGPU backend compiles the splat material from WGSL sources, so
             // the GLSL chunks above would be ignored there (the engine's stock WGSL
             // shader would run and our two-attachment splat pass would be invalid)
-            if (device.isWebGPU) {
-                wgsl.set('gsplatVS', vertexShaderWGSL);
-                wgsl.set('gsplatPS', fragmentShaderWGSL);
-                wgsl.set('gsplatCenterVS', gsplatCenterWGSL);
-                wgsl.set('gsplatModifyVS', gsplatModifyWGSL);
-                wgsl.set('gsplatCornerVS', gsplatCornerWGSL);
+            // TEMP-EXPERIMENT(2026-12-14): 逐 chunk 开关，用来二分"我们的 WGSL 主线在 2.24.3 上为不出图"
+            //   globalThis.__SPLATROOM_OUR_WGSL__ = { vs: true, ps: true, center: true, modify: true, corner: true }
+            //   缺省全开（与正式行为一致）。全部设 false ⇒ 用引擎自带 chunk（实测 46.4% 出图）。
+            const ourWgsl = (globalThis as any).__SPLATROOM_OUR_WGSL__ ?? { vs: true, ps: true, center: true, modify: true, corner: true };
+            const stockWgsl = (globalThis as any).__SPLATROOM_STOCK_WGSL__ === true;
+            if (device.isWebGPU && !stockWgsl) {
+                if (ourWgsl.vs !== false) {
+                    wgsl.set('gsplatVS', vertexShaderWGSL);
+                }
+                if (ourWgsl.ps !== false) {
+                    wgsl.set('gsplatPS', fragmentShaderWGSL);
+                }
+                if (ourWgsl.center !== false) {
+                    wgsl.set('gsplatCenterVS', gsplatCenterWGSL);
+                }
+                if (ourWgsl.modify !== false) {
+                    wgsl.set('gsplatModifyVS', gsplatModifyWGSL);
+                }
+                if (ourWgsl.corner !== false) {
+                    wgsl.set('gsplatCornerVS', gsplatCornerWGSL);
+                }
             }
 
             material.setDefine('SH_BANDS', `${Math.min(bands, (instance.resource as GSplatResource).shBands)}`);

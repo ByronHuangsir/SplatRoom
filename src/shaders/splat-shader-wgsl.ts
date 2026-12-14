@@ -790,32 +790,37 @@ uniform uSplatCameraParams: vec4f;        // 1 / far, far, near, isOrtho
 uniform uSplatViewport: vec4f;            // width, height, 1 / width, 1 / height
 
 // project the model space gaussian center to view and clip space
+// ⚠️ 2026-12-14（playcanvas 2.24.3 升级）：投影**改回引擎的 matrix_view / matrix_projection**。
+//    原先这里用自有 uniform（uSplatView/uSplatViewProj/uSplatProj）是因为旧版在 WebGPU 下
+//    引擎的 view UBO 读成单位矩阵（见上面那段说明）。2.24.3 实测：引擎自带 WGSL chunk 用
+//    matrix_view / matrix_projection 能正常出图（WebGPU 主线 46.4% 非背景像素），
+//    而我们的 uSplat* 用的是**原始 GL 风格投影矩阵**（WebGPU 的 NDC 深度是 0..1，不是 -1..1），
+//    换了 2.24.3 的裁剪语义后整个模型被裁掉 ⇒ 画面全黑（逐 chunk 二分定位到 center/corner）。
+//    引擎的 matrix_projection 已经过 Camera.applyShaderProjectionTransform（含 flipY 与深度重映射），
+//    所以用它才是对的；uSplat* 那几个 uniform 仍由 writeGpuCameraUniforms 喂着，留给其它着色器用。
 fn initCenter(modelCenter: vec3f, center: ptr<function, SplatCenter>) -> bool {
-    let modelView: mat4x4f = uniform.uSplatView * applyPaletteTransform(uniform.matrix_model);
+    let modelView: mat4x4f = uniform.matrix_view * applyPaletteTransform(uniform.matrix_model);
     let centerView: vec4f = modelView * vec4f(modelCenter, 1.0);
 
     #ifndef GSPLAT_CENTER_NOPROJ
 
         // early out if splat is behind the camera (perspective only);
         // orthographic projections are handled by frustum culling
-        if (uniform.uSplatCameraParams.w != 1.0 && centerView.z > 0.0) {
+        if (uniform.camera_params.w != 1.0 && centerView.z > 0.0) {
             return false;
         }
 
-        var centerProj: vec4f = uniform.uSplatViewProj * applyPaletteTransform(uniform.matrix_model) * vec4f(modelCenter, 1.0);
+        var centerProj: vec4f = uniform.matrix_projection * centerView;
 
         // ensure gaussians are not clipped by the camera near and far planes
         centerProj.z = clamp(centerProj.z, 0.0, abs(centerProj.w));
 
         center.proj = centerProj;
-        center.projMat00 = uniform.uSplatProj[0][0];
+        center.projMat00 = uniform.matrix_projection[0][0];
         // ⚠️ playcanvas 2.24.3 新增：SplatCenter 多了 projMat11，initCornerCov 现在按**逐轴**
         //    focal 算雅可比（viewport.xy * vec2(projMat00, projMat11)，见引擎 gsplatCorner.js:41）。
-        //    旧版只用 projMat00（等比视口下两者等价），但 2.24.3 的 y 轴翻转已经折进这个值
-        //    （引擎 gsplatCenter.js:33 的 fisheyeProjMat11 / :53 的 matrix_projection[1][1]）。
-        //    我们这边视图/投影矩阵来自自有 uniform（uSplatView/uSplatProj，理由见上面的注释），
-        //    所以取 uSplatProj 而不是引擎的 matrix_projection。
-        center.projMat11 = uniform.uSplatProj[1][1];
+        //    旧版只用 projMat00（等比视口下两者等价）；引擎那边这个值还折了 fisheye 的 projectionFlipY。
+        center.projMat11 = uniform.matrix_projection[1][1];
 
     #endif
 
