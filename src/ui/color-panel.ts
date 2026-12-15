@@ -122,7 +122,7 @@ class ColorPanel extends Container {
         const makeCategorySection = (labelKey: string, extraElement?: Container, resetAction?: () => void): { section: Container, content: Container } => {
             const section = new Container({ class: 'color-panel-category' });
             const catHeader = new Container({ class: 'color-panel-category-header' });
-            const arrow = new Label({ class: 'color-panel-category-arrow', text: '\u25BC' });
+            const arrow = new Label({ class: 'color-panel-category-arrow', text: '\u25B6' });
             const lbl = new Label({ class: 'color-panel-category-label' });
             i18n.bindText(lbl, labelKey);
             catHeader.append(arrow);
@@ -143,7 +143,10 @@ class ColorPanel extends Container {
             // Each category is collapsible from its header. Reset and the
             // white-balance eyedropper sit inside the header and must keep
             // their old behaviour without toggling the section.
-            let collapsed = false;
+            // Keep every category collapsed on first open so the panel fits on
+            // screen; expanding a header reveals its controls as before.
+            let collapsed = true;
+            content.class.add('hidden');
             catHeader.dom.style.cursor = 'pointer';
             catHeader.dom.addEventListener('click', (e: MouseEvent) => {
                 if ((e.target as HTMLElement)?.closest('.category-reset-btn, .eyedropper-btn')) {

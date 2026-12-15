@@ -1,5 +1,5 @@
 // Verify the color-panel polish:
-//   - every category is collapsible from its header (arrow stays in sync);
+//   - every category starts collapsed and toggles from its header (arrow stays in sync);
 //   - reset buttons inside headers do not toggle the section;
 //   - the bottom "Apply Color Grade" switch uses the same compact scale as
 //     PCUI's standard 30x16 toggle instead of the old 40x22 pill.
@@ -60,43 +60,52 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
                 const arrow = cat.querySelector('.color-panel-category-arrow');
                 header.click();
                 await sleep2(60);
-                const collapsed = { visible: visible(content), arrow: arrow.textContent };
+                const expanded = { visible: visible(content), arrow: arrow.textContent };
                 header.click();
                 await sleep2(60);
-                const restored = { visible: visible(content), arrow: arrow.textContent };
-                out.push({ collapsed, restored });
+                const collapsed = { visible: visible(content), arrow: arrow.textContent };
+                out.push({ expanded, collapsed });
             }
             // Reset is inside the first category's header; it must run its own
-            // action without collapsing the section.
+            // action without opening or closing the section.
             const first = cats[0];
             const reset = first.querySelector('.category-reset-btn');
             if (reset) reset.click();
             await sleep2(60);
-            const resetState = {
+            const resetWhileCollapsed = {
                 visible: visible(first.querySelector('.color-panel-category-content')),
                 arrow: first.querySelector('.color-panel-category-arrow').textContent
             };
-            return { out, resetState };
+            first.querySelector('.color-panel-category-header').click();
+            await sleep2(60);
+            if (reset) reset.click();
+            await sleep2(60);
+            const resetWhileExpanded = {
+                visible: visible(first.querySelector('.color-panel-category-content')),
+                arrow: first.querySelector('.color-panel-category-arrow').textContent
+            };
+            return { out, resetWhileCollapsed, resetWhileExpanded };
         });
 
-        const allCollapsed = toggles.out.every(t => t.collapsed.visible === false && t.collapsed.arrow === '▶');
-        const allRestored = toggles.out.every(t => t.restored.visible === true && t.restored.arrow === '▼');
+        const allExpandedOnce = toggles.out.every(t => t.expanded.visible === true && t.expanded.arrow === '▼');
+        const allCollapsedAgain = toggles.out.every(t => t.collapsed.visible === false && t.collapsed.arrow === '▶');
         const checks = [
             {
-                name: 'color panel is open with five categories, all expanded by default',
+                name: 'color panel is open with five categories, all collapsed by default',
                 pass: initial.panelVisible && initial.categories === 5 &&
-                    initial.arrows.every(a => a === '▼') && initial.expanded.every(Boolean),
+                    initial.arrows.every(a => a === '▶') && initial.expanded.every(v => v === false),
                 detail: `visible=${initial.panelVisible} categories=${initial.categories} arrows=${JSON.stringify(initial.arrows)} expanded=${JSON.stringify(initial.expanded)}`
             },
             {
-                name: 'every category header collapses and restores its content',
-                pass: allCollapsed && allRestored,
+                name: 'every category header expands and collapses its content',
+                pass: allExpandedOnce && allCollapsedAgain,
                 detail: JSON.stringify(toggles.out)
             },
             {
                 name: 'reset button inside a header does not toggle the section',
-                pass: toggles.resetState.visible === true && toggles.resetState.arrow === '▼',
-                detail: JSON.stringify(toggles.resetState)
+                pass: toggles.resetWhileCollapsed.visible === false && toggles.resetWhileCollapsed.arrow === '▶' &&
+                    toggles.resetWhileExpanded.visible === true && toggles.resetWhileExpanded.arrow === '▼',
+                detail: JSON.stringify({ collapsed: toggles.resetWhileCollapsed, expanded: toggles.resetWhileExpanded })
             },
             {
                 name: 'the bottom color-grade switch is compact (30x16, 12px knob)',
