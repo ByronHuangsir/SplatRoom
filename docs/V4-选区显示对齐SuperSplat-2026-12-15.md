@@ -111,3 +111,25 @@ SuperSplat 当前默认值（实现与 Color and Appearance 文档）：
 - 选区逻辑（Centers/Rings/X-Ray）与 SplatRoom 选区边界滑块是两条独立层次：
   前者决定基础命中集合，后者在此基础上继续收窄；footprint 模式只能收窄、不能加回主手势之外
   的高斯。
+
+## 5. 追加（2026-12-15 晚）：选中后整屏变色 —— 拾取改写了共享投影缓存
+
+用户截图：3M 点模型（X-Ray 关、Rings、Markers 开）框选 17,494 个高斯后，选中的矩形是正常
+黄色，但**其余未选中的高斯全部变成红色**；相机动一下（触发重新投影）就恢复。状态栏
+`已锁定 0 / 已删除 0`，不是状态位错误。
+
+根因不在选择掩码，而在引擎侧：GPU id 拾取会以 **pick 布局**重新投影并写入共享的
+`projector.projCache`（word 6 从颜色 rg 变成 pcId，word 7 的蓝通道被写成 0）。
+SplatRoom Patch 7/16 的正常投影复用只比较相机/世界/LOD 指纹——拾取后这些键没变，
+下一帧正常绘制便继续复用这份 pick 布局缓存。未选中高斯颜色因此被 pcId 取代（在灰色测试
+模型上蓝色通道整片跌到 0，表现为整屏发黄；在真机 3M 场景上表现为整屏泛红），选中高斯
+因为 `selectedClr` 完全覆盖颜色反而看起来正常。相机再动一下令复用键失效，才恢复原色。
+
+修复是引擎 Patch 20（`scripts/apply-patches.js`）：进入 `preparePickingView` 时清空正常帧的
+`_srSortedIndices` / `_srSortKey`，确保拾取后的下一个正常帧一定重新投影。代价仅为每次拾取后
+多一次正常投影，持续浏览帧不受影响。
+
+回归：`docs/verify/verify-pick-projection-color.cjs`（`npm run verify:pick-color`）把
+`test-model.ply` 在内存中改成中性灰，走真实的表面框选（X-Ray 关），检查选框左侧未选中区域
+仍保留蓝色通道、选区中心仍被选中色染色。修复前左侧灰色整片变黄（B≈0），修复后 B 约为 R 的
+80%；`npm run check` / 构建通过。

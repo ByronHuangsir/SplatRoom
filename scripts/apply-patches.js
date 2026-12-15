@@ -1433,4 +1433,49 @@ if (!fs.existsSync(hybridVertWgslPath)) {
     }
 }
 
+// Patch 20（**显示正确性**，2026-12-15）：拾取投影之后必须让正常帧重新投影。
+//
+// 根因：引擎的拾取 pass 会在**同一个** `projector.projCache` 上以 pick 布局重新投影
+// （word 6 从 "颜色 rg" 变成 pcId，word 7 从 "蓝/alpha" 变成 "0/alpha"）。
+// SplatRoom patch 7/16 为了省掉 20M 模型每帧的投影+排序，会在相机、世界、LOD 指纹都没变时
+// 复用上一次正常投影。但这份复用缓存在一次 GPU id 拾取之后仍然有效 ⇒ 下一帧正常绘制
+// 直接拿 pick 布局的 projCache 当颜色缓冲：
+//   · 未选中的高斯颜色被改成 pcId 的低位（实测灰色模型整屏变黄/3M 真机整屏泛红）；
+//   · 选中高斯因为 selectedClr 完全覆盖颜色，反而还是正常黄色；
+//   · 直到用户再动一下相机让复用键失效、触发重新投影，颜色才恢复。
+// 这与选择逻辑无关，但只在启用 GPU id 拾取的表面选择（X-Ray 关）后出现。
+// 修法：进入 `preparePickingView` 时清掉正常帧的复用缓存，让拾取后的下一帧一定重新投影。
+// 性能代价只有每次拾取后多一次正常投影，不影响持续浏览帧。
+if (!fs.existsSync(hybridPath)) {
+    console.log('[SKIP] Patch 20: gsplat-hybrid-renderer.js not found');
+} else {
+    const hr20 = fs.readFileSync(hybridPath, 'utf8');
+    if (hr20.includes('SplatRoom patch 20')) {
+        console.log('[OK] Patch 20 already applied: pick invalidates normal projection reuse');
+    } else {
+        const anchor20 = [
+            '\tpreparePickingView(world, worldState, pickParams) {',
+            '\t\tconst sortedIndices = this.sortAndProjectForCamera('
+        ].join('\n');
+        const replacement20 = [
+            '\tpreparePickingView(world, worldState, pickParams) {',
+            '\t\t// SplatRoom patch 20: 拾取投影会把共享的 projector.projCache 改写成 pick 布局',
+            '\t\t// （word 6 = pcId，word 7 的蓝通道 = 0）。紧随其后的正常帧如果按 Patch 7 的复用键',
+            '\t\t// 跳过重新投影，就会拿这份 pick 布局当颜色缓冲用 ⇒ 未选中的高斯整体变色',
+            '\t\t// （3M 真机框选后整屏泛红；必须动一下相机让复用失效才恢复）。',
+            '\t\t// 在拾取投影前清掉正常帧缓存，保证下一帧正常渲染一定重新投影。',
+            '\t\tthis._srSortedIndices = null;',
+            '\t\tthis._srSortKey = null;',
+            '\t\tconst sortedIndices = this.sortAndProjectForCamera('
+        ].join('\n');
+        if (!hr20.includes(anchor20)) {
+            console.log('[FAIL] Patch 20: preparePickingView anchor not found - projection reuse NOT invalidated');
+            process.exitCode = 1;
+        } else {
+            fs.writeFileSync(hybridPath, hr20.replace(anchor20, replacement20));
+            console.log('[APPLIED] Patch 20: pick invalidates normal projection reuse');
+        }
+    }
+}
+
 console.log('[SplatRoom] Patches complete.');

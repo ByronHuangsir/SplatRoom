@@ -124,3 +124,15 @@ grep -n "CACHE_STRIDE = " node_modules/playcanvas/build/playcanvas/src/scene/gsp
 - WebGL2 的 `readPixels` 行序是自底向上，`Picker` 在解码时翻转行序，使区域过滤/lasso 掩码与
   屏幕上左上原点的像素坐标一致；同时修正了 CPU 投影椭圆的 NDC→像素 0.5 因子（此前选中区域是
   显示环的 2 倍）。
+
+## 补丁 20（拾取后让正常帧重新投影，2026-12-15）
+
+- **文件**：`scene/gsplat-unified/gsplat-hybrid-renderer.js` 的 `preparePickingView`。
+- **现象**：WebGPU 下 X-Ray 关（只选表面）时，框选后**未选中的高斯也变色**：灰色模型整屏发黄，
+  真机 3M 场景整屏泛红；选中区域仍是正常黄色。把相机动一下（触发重新投影）颜色才恢复。
+- **根因**：拾取 pass 会在**共享的** `projector.projCache` 上按 pick 布局重新投影：word 6 从
+  “颜色 rg”变成 `pcId`，word 7 的蓝通道被写成 0。旁边的 Patch 7/16 正常帧复用缓存只比较
+  相机、世界和 LOD 指纹——拾取后这些都没变，于是下一帧正常绘制继续复用这份 **pick 布局**
+  的缓存，把灰色/正常颜色读成 pcId。直到相机变化让复用失效才恢复。
+- **修法**：进入 `preparePickingView` 时清空 `_srSortedIndices` / `_srSortKey`，保证拾取后的
+  下一次正常渲染一定重新投影。代价是每次拾取后多一次正常投影，持续浏览帧不受影响。
