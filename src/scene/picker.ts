@@ -134,13 +134,16 @@ class Picker {
 
     // Prepare for ID picking by rendering the specified splat
     prepareId(splat: Splat, mode: 'add' | 'remove' | 'set' | 'intersect') {
+        // The CPU picker is used by the unified id path and by the X-Ray
+        // "through all depths" footprint path on both backends.
+        this.cpuPickSplat = splat;
+
         // unified（引擎 GPU 排序）通路：**不走**这里的 GPU id pass。
         // 引擎在这条路上的拾取那一遍用的是它自己的材质（`matIsOurs = false`），写的是来自
         // `pcId` 流的 `vPickId`，而资源格式里根本没有 pcId 流、引擎自带的 id 又是 placementId
         // —— 实测读回来恒为 0（探针 54~64，见 docs/进度存档.md）。所以这条路改走 CPU 实现：
         // 这里只记下"要拾取哪个元素"，真正的计算在 readIds 里（见 cpu-pick.ts）。
         if ((globalThis as any).__SPLATROOM_UNIFIED__ === true) {
-            this.cpuPickSplat = splat;
             return;
         }
 
@@ -366,6 +369,30 @@ class Picker {
     }
 
     /**
+     * Front-most ids from the CPU picker, bypassing the experimental unified
+     * GPU id pass. Used by the centers + X-Ray-off (visible surface) mode,
+     * where the front-most surface must be intersected with the center mask.
+     */
+    async pickRectCpu(x: number, y: number, width: number, height: number): Promise<number[]> {
+        return (await this.readIdsCpu(x, y, width, height, false)).ids;
+    }
+
+    /**
+     * X-Ray / all-depths footprint pick: every Gaussian whose projected 2σ
+     * ellipse intersects the normalized rectangle (and optional alpha region),
+     * without the per-pixel front-surface visibility test. This is the
+     * footprint counterpart of the analytic "through all layers" center mask.
+     *
+     * Both backends use the CPU picker here: the GPU id pass can only report the
+     * front-most id per pixel and cannot answer a through-depth footprint query.
+     */
+    async pickRectFootprintAll(x: number, y: number, width: number, height: number, region?: (px: number, py: number) => boolean): Promise<number[]> {
+        const r = await this.readIdsCpu(x, y, width, height, true);
+        const candidates = r.cover && r.cover.length ? Array.from(r.cover) : r.ids;
+        return this.selectVisibleCover(this.cpuPickSplat, candidates, x, y, width, height, region, false);
+    }
+
+    /**
      * 环模式框选的最终裁决：**覆盖与可见性都按真椭圆**算（主线程，候选集合上）。
      *
      * 为什么不用 worker 的圆形结果：极扁高斯（本模型很多 rA=20px / rB=0.3px）的
@@ -386,7 +413,8 @@ class Picker {
         y: number,
         width: number,
         height: number,
-        region?: (px: number, py: number) => boolean
+        region?: (px: number, py: number) => boolean,
+        visibleOnly = true
     ): number[] {
         if (!splat || !candidates.length) {
             return [];
@@ -460,6 +488,7 @@ class Picker {
         const geo = new Float64Array(m2 * 8);   // sx, sy, ax, ay, bx, by, rA, rB
         const gBbox = new Int32Array(m2 * 4);   // gx0, gx1, gy0, gy1
         const depth = new Float64Array(m2);
+        const covers = new Uint8Array(m2);
         const project = (wx2: number, wy2: number, wz2: number, out: number[]) => {
             const cw = m[3] * wx2 + m[7] * wy2 + m[11] * wz2 + m[15];
             if (!(cw > near)) {
@@ -578,9 +607,11 @@ class Picker {
                     const dy = gcy - center[1];
                     const u = (dx * ax1 + dy * ay1) / rA;
                     const vv = (dx * bx1 + dy * by1) / rB;
-                    if (u * u + vv * vv > 1) {
+                    const n2 = u * u + vv * vv;
+                    if (n2 > 1) {
                         continue;
                     }
+                    covers[ci] = 1;
                     const kk = row + gx;
                     if (depth[ci] < cellMin[kk]) {
                         cellMin[kk] = depth[ci];
@@ -592,6 +623,14 @@ class Picker {
         // 选：前表面语义 —— 该高斯的 2σ 椭圆内存在一个格子，它在该格是**深度最前**
         // （d ≤ cellMin×1.02，2% 容差吸收同格内深度接近的高斯），即"眼睛看到的最靠前"，不穿透。
         const keep: number[] = [];
+        if (!visibleOnly) {
+            for (let ci = 0; ci < m2; ci++) {
+                if (covers[ci]) {
+                    keep.push(candidates[ci]);
+                }
+            }
+            return keep;
+        }
         for (let ci = 0; ci < m2; ci++) {
             const o = ci * 8;
             const sx = geo[o], sy = geo[o + 1];

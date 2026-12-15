@@ -1243,6 +1243,11 @@ class Camera extends Element {
         return this.picker.readIds(x, y, width, height);
     }
 
+    /** CPU front-most ids (see Picker.pickRectCpu): X-Ray centers/surface path. */
+    pickRectCpu(x: number, y: number, width: number, height: number) {
+        return this.picker.pickRectCpu(x, y, width, height);
+    }
+
     /**
      * 环模式框选专用：除了每像素最前表面，还收"**投影椭圆与矩形相交**"的高斯
      * （中心在框外、却盖住框的大高斯 —— 只按中心点判会整片漏掉，用户报障）。
@@ -1252,6 +1257,15 @@ class Camera extends Element {
      */
     pickRectFootprint(x: number, y: number, width: number, height: number, region?: (px: number, py: number) => boolean) {
         return this.picker.readIdsFootprint(x, y, width, height, region);
+    }
+
+    /**
+     * X-Ray footprint pick: every Gaussian whose projected footprint intersects
+     * the normalized region, through all depths (no front-surface visibility
+     * test). Mirrors `pickRectFootprint` but keeps occluded Gaussians.
+     */
+    pickRectFootprintAll(x: number, y: number, width: number, height: number, region?: (px: number, py: number) => boolean) {
+        return this.picker.pickRectFootprintAll(x, y, width, height, region);
     }
 
     // render the depth pass (front-most surface depth per pixel), used by the

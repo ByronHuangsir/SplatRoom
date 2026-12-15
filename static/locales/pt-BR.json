@@ -718,5 +718,11 @@
   "bend.target-mode": "Modo caminho: edite o arquivo, ou Limpar e redesenhe com âncoras",
   "bend.anchor-delete": "Excluir âncora",
   "bend.too-many-anchors": "Âncoras demais (máx. 16): exclua algumas primeiro",
-  "bend.gain": "Sensibilidade"
+  "bend.gain": "Sensibilidade",
+  "mode-toolbar.centers": "Centros",
+  "mode-toolbar.rings": "Anéis",
+  "mode-toolbar.markers": "Marcadores",
+  "mode-toolbar.xray": "Raio-X",
+  "popup.shortcuts.toggle-selection-depth": "Alternar Raio-X",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Alternar Raio-X"
 }

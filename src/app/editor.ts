@@ -1071,15 +1071,12 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
     });
 
     // ---- screen selection: 2D region × depth range (V3, 选区深度) ----------
-    // Every screen-space gesture (rect / lasso / polygon / 2D brush / click) now runs the
-    // same CPU pass: project every splat, keep the ones whose pixel falls inside the 2D
-    // region, inside the 左右 / 上下 window, and whose distance along the gesture's view
-    // axis lies inside [最近, 最远]. Depth is a percentage of the model's own depth extent;
-    // the two screen axes are percentages of the gesture's own box. All three default to
-    // the full range, i.e. "穿透整个模型完整选择"; narrowing them carves a box out of it.
-    //
-    // There is no id pick, no footprint widening and no depth-pass readback any more: the
-    // whole test is splat/selection-range.ts, one projection loop per gesture.
+    // Every screen-space gesture (rect / lasso / polygon / 2D brush / click) runs
+    // two layers: a base pick chosen by SuperSplat's Centers/Rings mode and the
+    // independent X-Ray switch (center points vs footprint; through all depths vs
+    // visible surface), then SplatRoom's 3-axis selection boundary controls
+    // (depth range plus left/right/top/bottom windows) as an extra narrowing pass.
+    // The boundary windows default to no-ops, so the base SuperSplat pick is kept.
     //
     // The gesture is remembered so the three range controls can re-cut it live: select from
     // the front, orbit to the side, drag the handles and the box shrinks along the
@@ -1102,10 +1099,13 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         tails: DepthTravel | null;
         // the same for 左右 / 上下: the gesture box's sparse margins get compressed too
         screenTails: { x: { near: number, far: number } | null, y: { near: number, far: number } | null } | null;
-        // 环模式（rings）下这次手势的**拾取掩码**（V2 的语义：去重的可见 id 就是选中集合）。
-        // 存下来后，滑块重切时沿用它 —— 否则每一次推杆都会用解析穿透掩码覆盖拾取结果，
-        // "只选表面"会静默变回整段穿透（审计 selection.md 第 1 条）。
+        // ring / footprint 模式的底稿：按中心点/足迹拾取出的集合（X-Ray 决定
+        // 是穿透还是只看可见表面）。范围滑块只对它做额外收窄，不得覆盖底稿。
         ringPick: Uint8Array | null;
+        // centers + X-Ray 关：可见表面的 id 掩码。范围变化时重算中心掩码再与它取交。
+        visiblePick: Uint8Array | null;
+        // footprint 模式下范围收窄的输出缓冲（惰性分配，避免每个手势常驻两份掩码）。
+        rangePick: Uint8Array | null;
         // selection bits as they were before the gesture, locked rows excluded (that is
         // SelectOp's notion of valid): add / remove / intersect recombine off this
         preMask: Uint8Array;
@@ -1311,19 +1311,81 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         return { preMask, hit, managed, cache };
     };
 
+    const noShapeRegion: SelectionRangeRegion = { contains: () => true };
+
+    const depthRangeAtDefault = () => {
+        const { near, far } = getDepthSelection();
+        return near === 0 && far === 100;
+    };
+
+    const screenRangeAtDefault = () => {
+        const core = getScreenRange();
+        const outer = getScreenSelection();
+        return core.left === 0 && core.right === 100 && core.top === 0 && core.bottom === 100 &&
+            outer.left === 0 && outer.right === 100 && outer.top === 0 && outer.bottom === 100;
+    };
+
+    // Footprint (rings) gestures pick by ellipse/footprint, not by center. Range
+    // sliders are an extra boundary control: at their defaults they must be a
+    // no-op (otherwise the SuperSplat footprint semantics would be narrowed to
+    // centers in the gesture box). Once the user touches a handle, the standard
+    // depth/screen windows further intersect the picked set.
+    const footprintRangeView = (gesture: RangeGesture, entry: RangeEntry) => {
+        const screenDefault = screenRangeAtDefault();
+        const view = rangeView(gesture, entry);
+        if (screenDefault) {
+            view.minX = -Infinity;
+            view.maxX = Infinity;
+            view.minY = -Infinity;
+            view.maxY = Infinity;
+            view.coreMinX = -Infinity;
+            view.coreMaxX = Infinity;
+            view.coreMinY = -Infinity;
+            view.coreMaxY = Infinity;
+        }
+        if (depthRangeAtDefault()) {
+            view.minDistance = -Infinity;
+            view.maxDistance = Infinity;
+        }
+        return {
+            view,
+            region: screenDefault ? noShapeRegion : gesture.region
+        };
+    };
+
     // one entry's hit mask for the current range (O2: 直接产掩码，不再产 IndexRanges)。
-    // `entry.hit` 是复用缓冲，`entry.managed` 是"被本算子接管的行"（只增不减）——
-    // selectRange* 在写掩码的同一趟里顺手置位，所以这里不需要额外再扫一遍。
+    // `entry.hit` 是复用缓冲，`entry.managed` 是"被本算子接管的行"（只增不减）。
     const rangeMask = (gesture: RangeGesture, entry: RangeEntry): Uint8Array => {
-        // 环模式：沿用这次手势的拾取掩码。以前这里会重算解析穿透掩码，于是任何一次推杆都把
-        // "只选表面"悄悄翻回整段穿透（审计 selection.md 第 1 条）。
         if (entry.ringPick) {
+            // footprint 模式：底稿是拾取掩码；范围控制只做额外交集（外柄/深度）。
             const pick = entry.ringPick;
-            const managed = entry.managed;
-            for (let i = 0; i < pick.length; i++) {
-                if (pick[i] !== 0) managed[i] = 1;
+            const out = entry.rangePick ?? (entry.rangePick = new Uint8Array(pick.length));
+            const { view, region } = footprintRangeView(gesture, entry);
+            if (entry.cache) {
+                selectRangeFromCache(entry.splat, region, view, entry.cache, out, entry.managed);
+            } else {
+                selectRange(entry.splat, region, view, null, out, entry.managed);
             }
-            return pick;
+            for (let i = 0; i < out.length; i++) {
+                if (pick[i] === 0) {
+                    out[i] = 0;
+                }
+            }
+            return out;
+        }
+        if (entry.visiblePick) {
+            // 中心模式 + X-Ray 关：重算中心掩码后再与可见表面 id 取交。
+            const view = rangeView(gesture, entry);
+            const mask = entry.cache ?
+                selectRangeFromCache(entry.splat, gesture.region, view, entry.cache, entry.hit, entry.managed) :
+                selectRange(entry.splat, gesture.region, view, null, entry.hit, entry.managed);
+            const visible = entry.visiblePick;
+            for (let i = 0; i < mask.length; i++) {
+                if (visible[i] === 0) {
+                    mask[i] = 0;
+                }
+            }
+            return mask;
         }
         return entry.cache ?
             selectRangeFromCache(entry.splat, gesture.region, rangeView(gesture, entry), entry.cache, entry.hit, entry.managed) :
@@ -1718,6 +1780,8 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         selPhaseClear();
 
         const pose = poseSnapshot();
+        const footprintPick = events.invoke('camera.mode') === 'rings';
+        const surfaceOnly = !!events.invoke('selection.useDepth');
         const { near, far } = getDepthSelection();
         const entries: RangeEntry[] = [];
 
@@ -1756,50 +1820,78 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
             // **转移**回来的普通缓冲（零拷贝），后面的算子 / 滑块 / 撤销完全不需要知道自己换了线程。
             const { preMask, hit, managed, cache } = await entryMasks(splat, spec, region, view, extent, state, numSplats);
 
-            // 环模式：**只选"表面能碰到的部分"** —— 对齐 V2 / SuperSplat 的 selection depth 语义：
-            // 渲染一次深度 pass（每像素最前表面），只保留落在那层表面前后极薄一带里的高斯。
-            // 用的就是 V3 3.8.0 删掉的 selection-band（已从 git 恢复），不是那个没调通的 id 拾取。
-            // EXACTLY V2 2.5.34's rings-mode logic (SplatRoomV2-5/src/editor.ts:812):
-            //   scene.camera.pickPrep(splat, op);
-            //   const pick = await scene.camera.pickRect(x, y, w, h);
-            //   events.fire('edit.add', new SelectOp(splat, op, new Set(pick)));
-            // The id pass records the front-most splat per pixel; the de-duplicated ids ARE the
-            // selection. No intersection with the analytic mask and no fallback - those were mine and
-            // were exactly what made it "sometimes nothing, sometimes only a few".
+            // 屏幕手势的四条路线（X-Ray 关 = 只看可见表面；开 = 穿透）：
+            //   centers + 穿透：沿用上面的解析掩码（按中心点，穿全深度）
+            //   centers + 表面：解析掩码 ∩ 每像素最前表面 id（仍按中心点）
+            //   rings   + 表面：可见 footprint 拾取（SplatRoom 原来的环模式语义）
+            //   rings   + 穿透：footprint 全深度拾取（不按前表面裁）
             let ringPickMask: Uint8Array | null = null;
-            if (events.invoke('camera.mode') === 'rings') {
-                // 单击**不在这里**拾取：下面的椭圆分支需要"点击点周围 11×11 的前表面 id"，
-                // 它自己会跑一趟 pickRect 并把结果当候选 + 掩码。这里再跑一趟 1px 的是纯浪费
-                // （13M 上一次拾取约 2 秒，用户点一下要等 4 秒）。拖框/套索照旧走这一趟。
-                if (spec.kind !== 'point') {
-                    scene.camera.pickPrep(splat, opKind);
-                    // ⚠️ 2026-10-22（第四轮，用户报"框选红框，明明近处那么大几个高斯球却选不中"）：
-                    // 矩形框选改走 **footprint** 版拾取 —— 统一通路的 id 拾取是 CPU 版、只按
-                    // **中心点 + 3×3** 判覆盖（cpu-pick.ts 头注写明的已知简化），大高斯的中心常在
-                    // 框外，于是整片漏掉。footprint 版额外收"投影椭圆与框相交"的高斯。
-                    // ⚠️ 2026-10-24：套索/多边形（alpha）也改走 footprint，但传 `region.contains`
-                    // 作精确笔迹判定 —— 否则它们走 pickRect（中心点+3×3）会漏"中心在圈外、椭圆
-                    // 却盖住圈内"的大高斯（"另一台电脑大面积无法选中"的套索半边）。
-                    const toNorm = () => ({
-                        x: bounds.x0 / pose.width,
-                        y: bounds.y0 / pose.height,
-                        w: (bounds.x1 - bounds.x0) / pose.width,
-                        h: (bounds.y1 - bounds.y0) / pose.height
-                    });
-                    const n0 = toNorm();
-                    const pick = await phase('ringsPick', () => (spec.kind === 'rect' ?
-                        scene.camera.pickRectFootprint(n0.x, n0.y, n0.w, n0.h) :
-                        spec.kind === 'alpha' ?
-                            scene.camera.pickRectFootprint(n0.x, n0.y, n0.w, n0.h, region.contains) :
-                            scene.camera.pickRect(n0.x, n0.y, n0.w, n0.h)));
-                    const picked = new Set<number>();
-                    for (let i = 0; i < pick.length; i++) {
-                        picked.add(pick[i]);
+            let visiblePickMask: Uint8Array | null = null;
+            if (spec.kind !== 'point' && (surfaceOnly || footprintPick)) {
+                scene.camera.pickPrep(splat, opKind);
+                const toNorm = () => ({
+                    x: bounds.x0 / pose.width,
+                    y: bounds.y0 / pose.height,
+                    w: (bounds.x1 - bounds.x0) / pose.width,
+                    h: (bounds.y1 - bounds.y0) / pose.height
+                });
+                const n0 = toNorm();
+                const toSet = (ids: number[]) => {
+                    const set = new Set<number>();
+                    for (let i = 0; i < ids.length; i++) {
+                        set.add(ids[i]);
                     }
-                    // 逐位等价于原来的 `for i < numSplats: hit[i] = picked.has(i) ? 255 : 0`，
-                    // 但只遍历拾取结果（≤ 画布像素数）而不是 2000 万个点 —— 20M 上后者本身就是一段
-                    // 秒级的主线程占用。越界 id 在原实现里本来就被忽略（循环上界是 numSplats），
-                    // 这里用同样的判断保持等价。
+                    return set;
+                };
+                if (surfaceOnly) {
+                    if (footprintPick) {
+                        // 环模式 + X-Ray 关：可见表面 footprint 拾取。矩形走 footprint；
+                        // 套索/多边形传 region.contains；其它回退到非 footprint 的 pickRect。
+                        const pick = await phase('ringsPick', () => (spec.kind === 'rect' ?
+                            scene.camera.pickRectFootprint(n0.x, n0.y, n0.w, n0.h) :
+                            spec.kind === 'alpha' ?
+                                scene.camera.pickRectFootprint(n0.x, n0.y, n0.w, n0.h, region.contains) :
+                                scene.camera.pickRect(n0.x, n0.y, n0.w, n0.h)));
+                        const picked = toSet(pick);
+                        await phase('ringsMask', () => {
+                            hit.fill(0);
+                            for (const id of picked) {
+                                if (Number.isInteger(id) && id >= 0 && id < numSplats) {
+                                    hit[id] = 255;
+                                    managed[id] = 1;
+                                }
+                            }
+                        });
+                        console.log(`[v3] rings pick (${spec.kind === 'rect' ? 'rect+footprint' : 'V2 logic'}): ${picked.size} ids`);
+                    } else {
+                        // 中心模式 + X-Ray 关：解析掩码里只留“每像素最前表面”的 id。
+                        const pick = await phase('surfacePick', () => scene.camera.pickRectCpu(n0.x, n0.y, n0.w, n0.h));
+                        const visible = new Uint8Array(numSplats);
+                        let visibleCount = 0;
+                        for (let i = 0; i < pick.length; i++) {
+                            const id = pick[i];
+                            if (Number.isInteger(id) && id >= 0 && id < numSplats && visible[id] === 0) {
+                                visible[id] = 1;
+                                visibleCount++;
+                            }
+                        }
+                        await phase('surfaceMask', () => {
+                            for (let i = 0; i < numSplats; i++) {
+                                if (hit[i] !== 0 && visible[i] === 0) {
+                                    hit[i] = 0;
+                                }
+                            }
+                        });
+                        visiblePickMask = visible;
+                        console.log(`[v3] centers surface pick: ${visibleCount} ids`);
+                    }
+                } else {
+                    // 环模式 + X-Ray 开：footprint 全深度拾取（不按前表面裁）。
+                    const pick = await phase('ringsPickThrough', () => scene.camera.pickRectFootprintAll(
+                        n0.x, n0.y, n0.w, n0.h,
+                        spec.kind === 'alpha' ? region.contains : undefined
+                    ));
+                    const picked = toSet(pick);
                     await phase('ringsMask', () => {
                         hit.fill(0);
                         for (const id of picked) {
@@ -1809,11 +1901,13 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                             }
                         }
                     });
-                    console.log(`[v3] rings pick (${spec.kind === 'rect' ? 'rect+footprint' : 'V2 logic'}): ${picked.size} ids`);
+                    console.log(`[v3] rings through pick: ${picked.size} ids`);
                 }
-                // 记下来给滑块重切用（见 rangeMask）：不清空的话，下一次推杆会用解析穿透掩码
-                // 覆盖掉这次拾取，"只选表面"就静默失效了
-                ringPickMask = hit;
+                // footprint 模式记下底稿给范围滑块做交集（见 rangeMask）；
+                // centers+surface 记录的是可见 id 掩码.
+                if (!surfaceOnly || footprintPick) {
+                    ringPickMask = hit;
+                }
             }
 
             entries.push({
@@ -1825,6 +1919,8 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                 tails,
                 screenTails,
                 ringPick: ringPickMask,
+                visiblePick: visiblePickMask,
+                rangePick: null,
                 preMask,
                 hit,
                 managed,
@@ -1832,14 +1928,15 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
             });
         }
 
-        // 环模式单击：**点击点落在哪个高斯的 2σ 投影椭圆内，取中心深度最前的那个**。
+        // 环模式单击：**点击点落在哪个高斯的 2σ 投影椭圆内**。
         //
         // 这就是 SuperSplat GPU id 拾取的语义等价物：SuperSplat 把每个高斯的 2σ 投影椭圆
         // 栅格化到像素、每像素留最前 id，所以"点哪儿选哪儿最前那个" —— 不需要中心点离点击近。
         // unified 通路给不出逐高斯 id（探针 64 已证伪），所以这里用主线程的椭圆判定
         // （ellipsePickAll：3 主轴投影 → 2×2 协方差 → 特征分解 → 判点击点落在椭圆内）替代。
-        // 取**中心深度最前**的一个（与 id 拾取"最前表面"同义）；点空白处 = 没有椭圆覆盖 = 不选。
-        if (spec.kind === 'point' && events.invoke('camera.mode') === 'rings' && entries.length) {
+        // X-Ray 关时取**中心深度最前**的一个（与 id 拾取"最前表面"同义）；X-Ray 开时
+        // 整条射线上的全部椭圆命中都选中。点空白处 = 没有椭圆覆盖 = 不选。
+        if (spec.kind === 'point' && footprintPick && entries.length) {
             const cam = scene.camera;
             const proj = cam.camera.projectionMatrix.data;
             const focalPx = 0.5 * pose.height * proj[5];
@@ -1852,33 +1949,70 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                 entry.hit.fill(0);
                 entry.managed.fill(0);
                 if (picks.length) {
-                    const pre = entry.preMask;
-                    let chosen = picks[0];   // 已按中心深度升序，最前在首位
-                    // 对齐 SuperSplat 的 pickOp 语义：add 跳过已选中/锁定的、remove 只取已选中的。
-                    if (opKind === 'add' && pre) {
-                        for (const p of picks) {
-                            if (pre[p.id] === 0) {
-                                chosen = p;
-                                break;
+                    if (surfaceOnly) {
+                        const pre = entry.preMask;
+                        let chosen = picks[0];   // 已按中心深度升序，最前在首位
+                        // 对齐 SuperSplat 的 pickOp 语义：add 跳过已选中/锁定的、remove 只取已选中的。
+                        if (opKind === 'add' && pre) {
+                            for (const p of picks) {
+                                if (pre[p.id] === 0) {
+                                    chosen = p;
+                                    break;
+                                }
+                            }
+                        } else if (opKind === 'remove' && pre) {
+                            for (const p of picks) {
+                                if (pre[p.id] !== 0) {
+                                    chosen = p;
+                                    break;
+                                }
                             }
                         }
-                    } else if (opKind === 'remove' && pre) {
+                        entry.hit[chosen.id] = 255;
+                        entry.managed[chosen.id] = 1;
+                        console.log(`[v3] rings ellipse pick (${chosen.tier}): #${chosen.id} / ${picks.length} 命中 @ 深度=${chosen.depth.toFixed(3)}`);
+                    } else {
                         for (const p of picks) {
-                            if (pre[p.id] !== 0) {
-                                chosen = p;
-                                break;
-                            }
+                            entry.hit[p.id] = 255;
+                            entry.managed[p.id] = 1;
                         }
+                        console.log(`[v3] rings through ellipse pick: ${picks.length} 命中`);
                     }
-                    entry.hit[chosen.id] = 255;
-                    entry.managed[chosen.id] = 1;
-                    console.log(`[v3] rings ellipse pick (${chosen.tier}): #${chosen.id} / ${picks.length} 命中 @ 深度=${chosen.depth.toFixed(3)}`);
                 }
                 for (let i = 0; i < entry.preMask.length; i++) {
                     if (entry.preMask[i] !== 0) {
                         entry.managed[i] = 1;
                     }
                 }
+                entry.ringPick = entry.hit;
+            }
+        }
+
+        // 中心模式 + X-Ray 关：单击同样只在解析掩码（中心点落在点击框内）里保留
+        // 每像素最前表面的采样；X-Ray 开时上面的解析掩码已经是穿透全深度。
+        if (spec.kind === 'point' && !footprintPick && surfaceOnly && entries.length) {
+            const n0 = {
+                x: bounds.x0 / pose.width,
+                y: bounds.y0 / pose.height,
+                w: (bounds.x1 - bounds.x0) / pose.width,
+                h: (bounds.y1 - bounds.y0) / pose.height
+            };
+            for (const entry of entries) {
+                scene.camera.pickPrep(entry.splat, opKind);
+                const pick = await scene.camera.pickRectCpu(n0.x, n0.y, n0.w, n0.h);
+                const visible = new Uint8Array(entry.hit.length);
+                for (let i = 0; i < pick.length; i++) {
+                    const id = pick[i];
+                    if (Number.isInteger(id) && id >= 0 && id < visible.length) {
+                        visible[id] = 1;
+                    }
+                }
+                for (let i = 0; i < entry.hit.length; i++) {
+                    if (entry.hit[i] !== 0 && visible[i] === 0) {
+                        entry.hit[i] = 0;
+                    }
+                }
+                entry.visiblePick = visible;
             }
         }
 
@@ -1891,7 +2025,7 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         // 环模式的语义就是"点到环上才选中"（椭圆判定 + rim 擦边已经覆盖了所有看得见的环），
         // 点在空白处 = 没点到环 = 不选。这同时与框选的"真椭圆覆盖"口径一致。
         if (spec.kind === 'point' &&
-            events.invoke('camera.mode') !== 'rings' &&
+            !footprintPick && !surfaceOnly &&
             (globalThis as any).__SPLATROOM_POINT_FALLBACK__ !== false) {
             let anyHit = false;
             for (const entry of entries) {
@@ -2741,6 +2875,9 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         if (mode !== activeMode) {
             activeMode = mode;
             events.fire('camera.mode', activeMode);
+            // SuperSplat turns Markers on when an edit mode is chosen. X-Ray is
+            // an independent switch and does not follow the edit mode.
+            events.fire('camera.setOverlay', true);
         }
     };
 
@@ -3026,7 +3163,9 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
 
     // hack: fire events to initialize UI
     events.fire('camera.fov', scene.camera.fov);
+    events.fire('camera.mode', activeMode);
     events.fire('camera.overlay', cameraOverlay);
+    events.fire('selection.useDepth', events.invoke('selection.useDepth'));
     events.fire('view.bands', viewBands);
     events.fire('camera.showInfo', showInfo);
 

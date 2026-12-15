@@ -71,6 +71,11 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
             await sleep2(4000);
             scene.events.fire('camera.setMode', 'rings');
             await sleep2(1500);
+            // SuperSplat semantics: rings selects by footprint; X-Ray is the
+            // independent through/surface switch. This suite guards the
+            // visible-surface variant, so turn X-Ray off explicitly.
+            scene.events.fire('selection.setUseDepth', true);
+            await sleep2(300);
 
             const cam = scene.camera.camera;
             const V = cam.viewMatrix.data;

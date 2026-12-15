@@ -48,6 +48,11 @@ let depth: Axis = { ...FULL };
 let screenX: Axis = { ...FULL };
 let screenY: Axis = { ...FULL };
 
+// X-Ray / selection depth (SuperSplat mode strip): true = only the visible
+// surface, false = through all depths. This is deliberately independent of the
+// old camera mode, which also controls the marker rendering.
+let useDepth = false;
+
 const readStored = (key: string) => {
     try {
         return localStorage.getItem(key);
@@ -205,6 +210,23 @@ const registerSelectionFlags = (events: Events) => {
     depth = readAxis(KEYS.depth, LIMITS.depth);
     screenX = readAxis(KEYS.x, LIMITS.x);
     screenY = readAxis(KEYS.y, LIMITS.y);
+    useDepth = readStored('splatroom.selUseDepth') === '1';
+
+    const setUseDepth = (value: boolean) => {
+        const next = !!value;
+        if (next === useDepth) {
+            return;
+        }
+        useDepth = next;
+        try {
+            localStorage.setItem('splatroom.selUseDepth', next ? '1' : '0');
+        } catch { /* storage unavailable */ }
+        events.fire('selection.useDepth', useDepth);
+    };
+
+    events.function('selection.useDepth', () => useDepth);
+    events.on('selection.setUseDepth', setUseDepth);
+    events.on('selection.toggleUseDepth', () => setUseDepth(!useDepth));
 
     const setAxis = (
         keys: { low: string, high: string, outerLow: string, outerHigh: string },

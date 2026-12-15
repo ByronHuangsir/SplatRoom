@@ -718,5 +718,11 @@
   "bend.target-mode": "Pfadmodus: dort ändern oder Löschen und mit Ankern neu zeichnen",
   "bend.anchor-delete": "Anker löschen",
   "bend.too-many-anchors": "Zu viele Anker (max. 16): zuerst einige löschen",
-  "bend.gain": "Empfindlichkeit"
+  "bend.gain": "Empfindlichkeit",
+  "mode-toolbar.centers": "Zentren",
+  "mode-toolbar.rings": "Ringe",
+  "mode-toolbar.markers": "Marker",
+  "mode-toolbar.xray": "Röntgen",
+  "popup.shortcuts.toggle-selection-depth": "Röntgen umschalten",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Röntgen umschalten"
 }

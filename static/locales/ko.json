@@ -718,5 +718,11 @@
   "bend.target-mode": "경로 파일 모드입니다: 파일에서 수정하거나 지우고 앵커로 다시 그리세요",
   "bend.anchor-delete": "앵커 삭제",
   "bend.too-many-anchors": "앵커가 너무 많습니다(최대 16): 먼저 삭제하세요",
-  "bend.gain": "민감도"
+  "bend.gain": "민감도",
+  "mode-toolbar.centers": "중심",
+  "mode-toolbar.rings": "링",
+  "mode-toolbar.markers": "마커",
+  "mode-toolbar.xray": "X-레이",
+  "popup.shortcuts.toggle-selection-depth": "X-레이 전환",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "X-레이 전환"
 }

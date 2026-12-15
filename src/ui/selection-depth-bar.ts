@@ -162,11 +162,12 @@ class SelectionDepthBar {
             applyTitle();
         });
 
-        // the bar follows the active tool, and is hidden entirely in 环模式（rings）:
-        // 环模式的选中集合由 GPU id 拾取决定（V2 的语义），滑块无从作用，留着就是"死 UI"
-        // （用户 2026-09-15 拍板：环模式下不需要调范围 —— 见 docs/audit/01-量级复查-bug.md 第 8 条）。
+        // the bar follows the active tool.
         let activeTool: string | null = null;
-        const barVisible = () => activeTool !== null && TOOLS_WITH_RANGE.includes(activeTool) && events.invoke('camera.mode') !== 'rings';
+        // SplatRoom's range boundary controls stay available in every mode:
+        // center/ring and X-Ray only choose the base pick; these windows then
+        // narrow it further (footprint modes intersect the picked set).
+        const barVisible = () => activeTool !== null && TOOLS_WITH_RANGE.includes(activeTool);
         const updateBar = () => {
             bar.hidden = !barVisible();
             if (barVisible()) {
@@ -181,9 +182,6 @@ class SelectionDepthBar {
             activeTool = null;
             updateBar();
         });
-        // 切换 中心/环 模式时立刻显隐（camera.mode 由 editor 的 setCameraMode 广播）
-        events.on('camera.mode', () => updateBar());
-
         sync();
     }
 }

@@ -1,0 +1,178 @@
+@use 'colors.scss' as *;
+
+// SuperSplat-style mode strip: an icon toolbar in the top-right corner,
+// against the view cube. The controls are the same vocabulary as SuperSplat's
+// toolbar.scss: a two-option switch and two icon toggles.
+#mode-toolbar {
+    position: absolute;
+    right: 140px;
+    top: 12px;
+    height: 50px;
+    padding: 0px 5px;
+    border-radius: 8px;
+
+    background-color: $bcg-dark;
+
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+
+    user-select: none;
+}
+
+#mode-toolbar {
+    $fade-out: 0.06s ease-out;
+
+    .toolbar-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 38px;
+        height: 38px;
+        margin: 0px 1px;
+        padding: 0px;
+        border: 0px;
+        border-radius: 2px;
+        background-color: transparent;
+        transition: background-color $fade-out;
+
+        svg {
+            color: $clr-default;
+            transition:
+                color $fade-out,
+                transform 0.1s ease-out;
+        }
+
+        &.pcui-button:not(.pcui-disabled, .pcui-readonly) {
+            &:hover,
+            &:focus,
+            &:active {
+                box-shadow: none;
+            }
+
+            &:hover {
+                background-color: rgba(0, 0, 0, 0.15);
+            }
+
+            &:active {
+                background-color: rgba(0, 0, 0, 0.4);
+
+                svg {
+                    color: $clr-default;
+                    transform: scale(0.92);
+                    transition: none;
+                }
+            }
+
+            &:not(.active):hover:not(:active) svg {
+                color: $clr-active;
+            }
+        }
+
+        &.active svg {
+            color: $clr-hilight;
+        }
+    }
+
+    .toolbar-switch {
+        position: relative;
+        display: flex;
+        margin: 0px 1px;
+        border-radius: 8px;
+        background-color: $bcg-darkest;
+        overflow: hidden;
+    }
+
+    .toolbar-switch-horizontal {
+        flex-direction: row;
+    }
+
+    .toolbar-switch-thumb {
+        position: absolute;
+        border-radius: 8px;
+        background-color: $bcg-dark;
+        border: 2px solid $bcg-darkest;
+        box-sizing: border-box;
+        background-clip: padding-box;
+        pointer-events: none;
+        transition: background-color $fade-out;
+
+        &.toolbar-switch-animated {
+            transition:
+                left 0.15s ease-out,
+                top 0.15s ease-out,
+                width 0.15s ease-out,
+                height 0.15s ease-out,
+                border-radius 0.15s ease-out,
+                background-color $fade-out;
+        }
+    }
+
+    .toolbar-switch-option {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 38px;
+        height: 38px;
+        margin: 0px;
+        padding: 0px;
+        border: 0px;
+        border-radius: 0px;
+        background-color: transparent !important;
+
+        &::before {
+            content: '';
+            position: absolute;
+            inset: 2px;
+            border-radius: 6px;
+            background-color: #1f1f1f;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity $fade-out;
+        }
+
+        svg {
+            position: relative;
+            color: $clr-disabled;
+            transition:
+                color 0.15s ease-out,
+                transform 0.1s ease-out;
+        }
+
+        &.pcui-button:not(.pcui-disabled, .pcui-readonly) {
+            &:hover,
+            &:focus,
+            &:active {
+                box-shadow: none;
+            }
+
+            &:active svg {
+                transform: scale(0.92);
+            }
+
+            &:not(.active):hover:not(:active) {
+                &::before {
+                    opacity: 1;
+                    transition: none;
+                }
+
+                svg {
+                    color: $clr-active;
+                }
+            }
+        }
+
+        &.active svg {
+            color: $clr-active;
+        }
+    }
+
+    .toolbar-switch-first .toolbar-switch-thumb {
+        border-radius: 8px 0px 0px 8px;
+    }
+
+    .toolbar-switch-second .toolbar-switch-thumb {
+        border-radius: 0px 8px 8px 0px;
+    }
+}

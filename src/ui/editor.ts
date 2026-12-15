@@ -13,7 +13,7 @@ import { ExportPopup } from './export-popup';
 import { ImageSettingsDialog } from './image-settings-dialog';
 import { i18n } from './localization';
 import { Menu } from './menu';
-import { ModeToggle } from './mode-toggle';
+import { ModeToolbar } from './mode-toolbar';
 import logo from './playcanvas-logo.png';
 import { Popup, ShowOptions } from './popup';
 import { PreviewWindow } from './preview-window';
@@ -109,7 +109,7 @@ class EditorUI {
         const surfacePanel = new SurfacePanel(events, tooltips);
         const bottomToolbar = new BottomToolbar(events, tooltips);
         const rightToolbar = new RightToolbar(events, tooltips);
-        const modeToggle = new ModeToggle(events, tooltips);
+        const modeToolbar = new ModeToolbar(events, tooltips);
         const menu = new Menu(events);
         const cameraInfoOverlay = new CameraInfoOverlay(events, tooltips);
 
@@ -124,7 +124,7 @@ class EditorUI {
         canvasContainer.append(surfacePanel);
         canvasContainer.append(bottomToolbar);
         canvasContainer.append(rightToolbar);
-        canvasContainer.append(modeToggle);
+        canvasContainer.append(modeToolbar);
         canvasContainer.append(menu);
 
         // view axes container

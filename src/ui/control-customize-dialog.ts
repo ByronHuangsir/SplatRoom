@@ -137,6 +137,7 @@ class ControlCustomizeDialog extends Container {
         const editableIds = [
             'camera.reset', 'camera.focus', 'camera.toggleControlMode',
             'camera.toggleOverlay', 'camera.toggleMode', 'grid.toggleVisible',
+            'selection.toggleUseDepth',
             'camera.toggleShowInfo', 'select.hide', 'select.unhide',
             'timeline.togglePlay', 'timeline.prevFrame', 'timeline.nextFrame',
             'track.addKey', 'track.removeKey', 'select.all', 'select.none',

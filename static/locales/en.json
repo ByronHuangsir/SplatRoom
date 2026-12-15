@@ -718,5 +718,11 @@
   "bend.target-mode": "Loaded from a path file: make your edits there, or press Clear and redraw with anchors",
   "bend.anchor-delete": "Delete Anchor",
   "bend.too-many-anchors": "Too many anchors (max 16): delete some first",
-  "bend.gain": "Gain"
+  "bend.gain": "Gain",
+  "mode-toolbar.centers": "Centers",
+  "mode-toolbar.rings": "Rings",
+  "mode-toolbar.markers": "Markers",
+  "mode-toolbar.xray": "X-Ray",
+  "popup.shortcuts.toggle-selection-depth": "Toggle X-Ray",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Toggle X-Ray"
 }

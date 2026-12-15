@@ -1,5 +1,6 @@
 // Headless verification for the SuperSplat-style selection toolbar:
-//   - the depth / footprint mode buttons are gone (the depth range bar replaced them)
+//   - the old depth / footprint mode buttons are still gone (the depth range bar replaced them)
+//   - the X-Ray useDepth API is back for the mode strip (footprint remains removed)
 //   - grouped tool buttons (polygon+lasso, eyedropper+flood) toggle on a short
 //     press and open their popup on a press-and-hold
 //   - the sphere brush button activates the tool
@@ -41,12 +42,12 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
             const visible = (el) => !!el && el.style.display !== 'none';
             const icons = (el) => Array.from(el.querySelectorAll('svg'));
 
-            // --- the removed selection mode buttons (选择深度 / 选择覆盖范围) ---
-            // they were replaced by the depth range bar, so the old toolbar buttons and
-            // their flag API must be gone rather than left as dead controls
+            // --- the old selection mode buttons (选择深度 / 选择覆盖范围) ---
+            // they were replaced by the depth range bar; X-Ray now lives in the top-right
+            // mode strip and uses `selection.useDepth`, while the footprint slider stays gone
             check('depth toggle removed from the toolbar', !byId('bottom-toolbar-selection-mode'));
             check('footprint toggle removed from the toolbar', !byId('bottom-toolbar-selection-footprint'));
-            check('the useDepth flag API is gone', events.invoke('selection.useDepth') === undefined);
+            check('the X-Ray useDepth flag API is present', typeof events.invoke('selection.useDepth') === 'boolean');
             check('the footprint flag API is gone', events.invoke('selection.footprint') === undefined);
             check('the depth range API is present', typeof events.invoke('selection.depthRange') === 'object');
 

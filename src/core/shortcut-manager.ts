@@ -16,6 +16,7 @@ const defaultShortcuts: Record<string, ShortcutBinding> = {
     // Show
     'camera.toggleOverlay': { keys: ['Tab'] },
     'camera.toggleMode': { keys: ['m'] },
+    'selection.toggleUseDepth': { keys: ['n'] },
     'grid.toggleVisible': { keys: ['g'] },
     'camera.toggleShowInfo': { keys: ['i'] },
     'select.hide': { keys: ['h'] },

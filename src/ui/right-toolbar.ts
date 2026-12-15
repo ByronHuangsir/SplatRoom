@@ -1,18 +1,15 @@
-import { Button, Container, Element, Label } from '@playcanvas/pcui';
+import { Button, Container, Element } from '@playcanvas/pcui';
 
 import { i18n } from './localization';
 import { Events } from '../core/events';
 import { ShortcutManager } from '../core/shortcut-manager';
 import cameraFrameSelectionSvg from './svg/camera-frame-selection.svg';
 import cameraResetSvg from './svg/camera-reset.svg';
-import centersSvg from './svg/centers.svg';
 import colorPanelSvg from './svg/color-panel.svg';
 import cropPanelSvg from './svg/crop.svg';
 import flyCameraSvg from './svg/fly-camera.svg';
 import gamepadSvg from './svg/gamepad.svg';
 import orbitCameraSvg from './svg/orbit-camera.svg';
-import ringsSvg from './svg/rings.svg';
-import showHideSplatsSvg from './svg/show-hide-splats.svg';
 import snapshotSvg from './svg/snapshot.svg';
 import surfaceRefineSvg from './svg/surface-refine.svg';
 import { Tooltips } from './tooltips';
@@ -33,16 +30,6 @@ class RightToolbar extends Container {
 
         this.dom.addEventListener('pointerdown', (event) => {
             event.stopPropagation();
-        });
-
-        const ringsModeToggle = new Button({
-            id: 'right-toolbar-mode-toggle',
-            class: 'right-toolbar-toggle'
-        });
-
-        const showHideSplats = new Button({
-            id: 'right-toolbar-show-hide',
-            class: ['right-toolbar-toggle', 'active']
         });
 
         const orbitMode = new Button({
@@ -96,13 +83,6 @@ class RightToolbar extends Container {
             icon: 'E283'
         });
 
-        const centersDom = createSvg(centersSvg);
-        const ringsDom = createSvg(ringsSvg);
-        ringsDom.style.display = 'none';
-
-        ringsModeToggle.dom.appendChild(centersDom);
-        ringsModeToggle.dom.appendChild(ringsDom);
-        showHideSplats.dom.appendChild(createSvg(showHideSplatsSvg));
         orbitMode.dom.appendChild(createSvg(orbitCameraSvg));
         flyMode.dom.appendChild(createSvg(flyCameraSvg));
         cameraFrameSelection.dom.appendChild(createSvg(cameraFrameSelectionSvg));
@@ -113,9 +93,6 @@ class RightToolbar extends Container {
         surfaceRefineBtn.dom.appendChild(createSvg(surfaceRefineSvg));
         gamepadBtn.dom.appendChild(createSvg(gamepadSvg));
 
-        this.append(ringsModeToggle);
-        this.append(showHideSplats);
-        this.append(new Element({ class: 'right-toolbar-separator' }));
         this.append(orbitMode);
         this.append(flyMode);
         this.append(new Element({ class: 'right-toolbar-separator' }));
@@ -142,8 +119,6 @@ class RightToolbar extends Container {
             return text;
         };
 
-        tooltips.register(ringsModeToggle, tooltip('tooltip.right-toolbar.splat-mode', 'camera.toggleMode'), 'left');
-        tooltips.register(showHideSplats, tooltip('tooltip.right-toolbar.show-hide', 'camera.toggleOverlay'), 'left');
         tooltips.register(orbitMode, tooltip('tooltip.right-toolbar.orbit-camera', 'camera.toggleControlMode'), 'left');
         tooltips.register(flyMode, tooltip('tooltip.right-toolbar.fly-camera', 'camera.toggleControlMode'), 'left');
         tooltips.register(cameraFrameSelection, tooltip('tooltip.right-toolbar.frame-selection', 'camera.focus'), 'left');
@@ -157,11 +132,6 @@ class RightToolbar extends Container {
 
         // add event handlers
 
-        ringsModeToggle.on('click', () => {
-            events.fire('camera.toggleMode');
-            events.fire('camera.setOverlay', true);
-        });
-        showHideSplats.on('click', () => events.fire('camera.toggleOverlay'));
         orbitMode.on('click', () => events.fire('camera.setControlMode', 'orbit'));
         flyMode.on('click', () => events.fire('camera.setControlMode', 'fly'));
         cameraFrameSelection.on('click', () => events.fire('camera.focus'));
@@ -172,16 +142,6 @@ class RightToolbar extends Container {
         gamepadBtn.on('click', () => events.fire('gamepad.toggle'));
         snapshotBtn.on('click', () => events.fire('snapshot.showMenu'));
         options.on('click', () => events.fire('settingsPanel.toggleVisible'));
-
-        events.on('camera.mode', (mode: string) => {
-            ringsModeToggle.class[mode === 'rings' ? 'add' : 'remove']('active');
-            centersDom.style.display = mode === 'rings' ? 'none' : 'block';
-            ringsDom.style.display = mode === 'rings' ? 'block' : 'none';
-        });
-
-        events.on('camera.overlay', (value: boolean) => {
-            showHideSplats.class[value ? 'add' : 'remove']('active');
-        });
 
         events.on('camera.controlMode', (mode: 'orbit' | 'fly' | 'walk') => {
             orbitMode.class[mode === 'orbit' ? 'add' : 'remove']('active');

@@ -718,5 +718,11 @@
   "bend.target-mode": "Режим файла пути: правьте файл либо нажмите Очистить и нарисуйте якорями",
   "bend.anchor-delete": "Удалить якорь",
   "bend.too-many-anchors": "Слишком много якорей (макс. 16): удалите часть",
-  "bend.gain": "Чувствительность"
+  "bend.gain": "Чувствительность",
+  "mode-toolbar.centers": "Центры",
+  "mode-toolbar.rings": "Кольца",
+  "mode-toolbar.markers": "Маркеры",
+  "mode-toolbar.xray": "Рентген",
+  "popup.shortcuts.toggle-selection-depth": "Переключить рентген",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Переключить рентген"
 }

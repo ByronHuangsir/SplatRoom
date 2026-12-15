@@ -718,5 +718,11 @@
   "bend.target-mode": "パスファイル読込中：ファイル側で編集するか、「クリア」してアンカーで描き直してください",
   "bend.anchor-delete": "アンカー削除",
   "bend.too-many-anchors": "アンカーが多すぎます（最大16）：先に削除してください",
-  "bend.gain": "感度"
+  "bend.gain": "感度",
+  "mode-toolbar.centers": "中心",
+  "mode-toolbar.rings": "リング",
+  "mode-toolbar.markers": "マーカー",
+  "mode-toolbar.xray": "X線",
+  "popup.shortcuts.toggle-selection-depth": "X線を切り替え",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "X線を切り替え"
 }

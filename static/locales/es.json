@@ -718,5 +718,11 @@
   "bend.target-mode": "Modo ruta: edita el archivo, o Limpiar y vuelve a dibujar con anclas",
   "bend.anchor-delete": "Borrar ancla",
   "bend.too-many-anchors": "Demasiadas anclas (máx. 16): borra alguna primero",
-  "bend.gain": "Sensibilidad"
+  "bend.gain": "Sensibilidad",
+  "mode-toolbar.centers": "Centros",
+  "mode-toolbar.rings": "Anillos",
+  "mode-toolbar.markers": "Marcadores",
+  "mode-toolbar.xray": "Rayos X",
+  "popup.shortcuts.toggle-selection-depth": "Alternar Rayos X",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Alternar Rayos X"
 }

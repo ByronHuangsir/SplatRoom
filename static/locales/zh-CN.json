@@ -718,5 +718,11 @@
   "bend.target-mode": "当前是路径文件模式：请在文件里改，或点「清空」后用锚点重画",
   "bend.anchor-delete": "删锚点",
   "bend.too-many-anchors": "锚点太多了（最多 16 个）：先删掉几个",
-  "bend.gain": "灵敏度"
+  "bend.gain": "灵敏度",
+  "mode-toolbar.centers": "中心",
+  "mode-toolbar.rings": "圆环",
+  "mode-toolbar.markers": "标记",
+  "mode-toolbar.xray": "X 射线",
+  "popup.shortcuts.toggle-selection-depth": "切换 X 射线",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "切换 X 射线"
 }

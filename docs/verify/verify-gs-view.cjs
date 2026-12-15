@@ -109,6 +109,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
             if (dt) { for (const s of [dt.value, dt.source, dt.target]) s.distance = s.distance * 0.3; }
             await sleep2(4000);
             scene.events.fire('camera.setMode', 'rings');
+            scene.events.fire('selection.setUseDepth', true);
             await sleep2(3000);
             console.error('[pev] rings on, rect-select begin');
 

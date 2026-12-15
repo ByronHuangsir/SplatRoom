@@ -718,5 +718,11 @@
   "bend.target-mode": "Mode trajet : modifiez le fichier, ou Effacer puis redessiner avec des ancres",
   "bend.anchor-delete": "Supprimer l ancre",
   "bend.too-many-anchors": "Trop d ancres (max 16) : supprimez-en d abord",
-  "bend.gain": "Sensibilité"
+  "bend.gain": "Sensibilité",
+  "mode-toolbar.centers": "Centres",
+  "mode-toolbar.rings": "Anneaux",
+  "mode-toolbar.markers": "Marqueurs",
+  "mode-toolbar.xray": "Rayons X",
+  "popup.shortcuts.toggle-selection-depth": "Basculer les rayons X",
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Basculer les rayons X"
 }

@@ -74,6 +74,9 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
             scene.events.fire('camera.focus');
             await sleep2(3000);
             scene.events.fire('camera.setMode', 'rings');
+            // rings = footprint; X-Ray is independent. This suite's reference
+            // is the visible-surface variant, so turn X-Ray off explicitly.
+            scene.events.fire('selection.setUseDepth', true);
             await sleep2(1200);
 
             // ===== 内联 raster 雅可比（与 src/splat/splat-ellipse2d.ts 逐字同源）=====

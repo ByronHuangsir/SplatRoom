@@ -51,6 +51,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
             scene.events.fire('camera.focus');
             await sleep2(6000);
             scene.events.fire('camera.setMode', 'rings');
+            scene.events.fire('selection.setUseDepth', true);
             await sleep2(3000);
 
             const cam = scene.camera.camera;
