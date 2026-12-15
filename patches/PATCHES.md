@@ -124,6 +124,9 @@ grep -n "CACHE_STRIDE = " node_modules/playcanvas/build/playcanvas/src/scene/gsp
 - WebGL2 的 `readPixels` 行序是自底向上，`Picker` 在解码时翻转行序，使区域过滤/lasso 掩码与
   屏幕上左上原点的像素坐标一致；同时修正了 CPU 投影椭圆的 NDC→像素 0.5 因子（此前选中区域是
   显示环的 2 倍）。
+- 引擎 pick 投影默认用 `gsplat.alphaClip`（0.3）整颗剔除高斯，而前向可见阈值是
+  `alphaClipForward`（1/255）。`Picker.renderUnifiedIdPass` 在 id pass 期间临时使用前向阈值
+  并在 `finally` 恢复，保证环模式下可见的淡高斯/雾环也有 id，不会被“穿透”到更远一层。
 
 ## 补丁 20（拾取后让正常帧重新投影，2026-12-15）
 

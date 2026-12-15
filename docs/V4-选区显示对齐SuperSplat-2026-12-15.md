@@ -133,3 +133,32 @@ SplatRoom Patch 7/16 的正常投影复用只比较相机/世界/LOD 指纹—�
 `test-model.ply` 在内存中改成中性灰，走真实的表面框选（X-Ray 关），检查选框左侧未选中区域
 仍保留蓝色通道、选区中心仍被选中色染色。修复前左侧灰色整片变黄（B≈0），修复后 B 约为 R 的
 80%；`npm run check` / 构建通过。
+
+## 6. 追加（2026-12-15 晚）：环模式/表面拾取漏掉近处淡高斯 —— pick alphaClip 太严
+
+用户反馈（颜色恢复正常之后）：**Rings + X-Ray 关（表面）**时，点击近处高斯命中不了，正常
+应该从最近的高斯命中。这正是环模式里大量半透明雾状高斯（环可见、本体很淡）的情形。
+
+根因：引擎的 GPU id pass 在**投影阶段**用 `scene.gsplat.alphaClip`（默认 0.3）剔除整颗
+高斯，而正常前向渲染（SplatRoom 的环也让路）用的是 `alphaClipForward`（默认 1/255）。
+因此峰值 alpha 落在 (1/255, 0.3) 的高斯：
+
+- 正常画面里环照常显示（环带固定 0.6，不看 alphaClipForward）；
+- id pass 投影却把整颗高斯剔掉 ⇒ 该像素上最前面的“淡高斯环”没有 id；
+- 点击就穿透到更远一层的不透明高斯，或者没有任何命中。
+  状态栏/选择掩码都没问题，看上去就是“近处高斯选不中”。
+
+Patch 18 只放松了 pick **材质**的 alphaClip，让四边形不被裁、片段不被 discard；但它没有改变
+投影器在 `pickParams.alphaClip` 上做的整颗剔除，所以之前仍然漏掉淡高斯。
+
+修复（SplatRoom 侧，`Picker.renderUnifiedIdPass`）：在渲染 id pass 期间临时把
+`scene.gsplat.alphaClip` 调到与前向相同的可见阈值
+`max(1/255, scene.gsplat.alphaClipForward)`，并在 `finally` 中恢复原值。这样 id pass 的
+投影包含集合与画面一致，同时不改变正常前向渲染；drawn order / 最近优先的逻辑保持不变。
+
+回归：`docs/verify/verify-pick-faint-rings.cjs`（`npm run verify:pick-faint`）把
+`test-model.ply` 的 opacity 全部改为 logit -4（峰值 alpha≈0.018，大于 1/255、小于 0.3），
+在 Rings + Markers + X-Ray 关下点击 6 个可见高斯点。修复前 6 个点全为 “-1/空”，修复后
+6/6 命中；同时校验 `alphaClip` 在 pick 后恢复为 0.3、GPU 路径未降级、无 console error。
+WebGPU（unified）与 WebGL2（主线）都通过；颜色回归、环拾取、选区显示、模式菜单、范围条
+等套件和 `npm run check` 也通过。

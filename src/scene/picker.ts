@@ -982,7 +982,19 @@ class Picker {
             skipMask: 2 | (splat.showDeleted ? 0 : 4),
             pickOp
         } : null;
+        // 引擎的 pick 投影默认用 scene.gsplat.alphaClip（0.3）剔除峰值 alpha 不够的高斯，
+        // 但正常前向（包括环模式）的可见性阈值是 alphaClipForward（1/255）。环模式下那些
+        // 半透明高斯的环仍然显示，却会在 id pass 的投影阶段被整颗剔掉 ⇒ 点击近处的淡高斯
+        // （尤其雾环）会穿透到更远的不透明高斯，看起来像“无法命中近处的高斯”。
+        // 拾取这一遍临时改用与前向相同的阈值；它只影响 id pass 的投影，结束后立即恢复。
+        const engineGsplat = (this.scene.app as any)?.scene?.gsplat;
+        const prevPickAlphaClip = engineGsplat?.alphaClip;
+        const forwardAlphaClip = Number(engineGsplat?.alphaClipForward);
+        const pickAlphaClip = Number.isFinite(forwardAlphaClip) ? Math.max(1 / 255, forwardAlphaClip) : 1 / 255;
         try {
+            if (engineGsplat) {
+                engineGsplat.alphaClip = pickAlphaClip;
+            }
             // 保留这个开关：如果有路径回落到我们的 unified 材质，srPickMode=1 会写行号；
             // 常态的引擎 pick 材质通过 pcId/补丁 17 得到同一行号。
             const mat = (globalThis as any).__SPLATROOM_UNIFIED_MATERIAL__ as any;
@@ -1005,6 +1017,9 @@ class Picker {
             console.warn('[Picker] unified GPU id pass 失败：', e);
             return false;
         } finally {
+            if (engineGsplat && prevPickAlphaClip !== undefined) {
+                engineGsplat.alphaClip = prevPickAlphaClip;
+            }
             (globalThis as any).__SPLATROOM_PICK_STATE__ = prevPickState;
             splats.forEach((s) => {
                 s.entity.enabled = true;
