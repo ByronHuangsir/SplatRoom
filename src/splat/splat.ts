@@ -811,8 +811,19 @@ class Splat extends Element {
         // an alias of it, so the GPU bound pass below overwrites the CPU values
         // (with zeros on WebGPU, where its readback returns nothing)
         this.cpuBoundStorage.copy(boundResource.aabb);
+        // The unified (WebGPU GPU-sort) path has no per-instance mesh, so the
+        // original fallback aliased worldBoundStorage to localBoundStorage.
+        // updateWorldBound() then wrote the world-space AABB straight back
+        // into localBoundStorage; every later consumer (including the selected
+        // boundary overlay, which transforms localBound by the entity again)
+        // saw a doubly-transformed / vertically shifted box. Keep a separate
+        // object and seed it with the transformed CPU local bound.
         // @ts-ignore
-        this.worldBoundStorage = instance?.meshInstance?._aabb ?? this.localBoundStorage;
+        const engineWorldBound = instance?.meshInstance?._aabb;
+        this.worldBoundStorage = engineWorldBound ?? new BoundingBox();
+        if (!engineWorldBound) {
+            this.worldBoundStorage.setFromTransformedAabb(this.localBoundStorage, this.entity.getWorldTransform());
+        }
 
         // @ts-ignore
         if (instance?.meshInstance) {
