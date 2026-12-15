@@ -99,3 +99,28 @@ grep -n "CACHE_STRIDE = " node_modules/playcanvas/build/playcanvas/src/scene/gsp
   里**已经找不到** `MAX_STRIPE_BYTES` 这个标识符了（上游重构）⇒ `apply-patches.js` 每次都会打印
   `[WARN] Patch 1: unexpected MAX_STRIPE_BYTES value, skipping`，属于**空跑**。需要在下次动
   splat-transform 的时候确认 SOG/Viewer 导出是否仍正常，然后决定删除补丁 1 还是重写它。
+
+## 补丁 17–19（unified / WebGL2 GPU id 拾取，2026-12-15）
+
+这三条是选择逻辑对齐 SuperSplat 的引擎侧前置条件，全部由 `scripts/apply-patches.js` 在
+`postinstall` 时应用。
+
+- **17** `wgsl/chunks/gsplat/frag/gsplatCopyToWorkbuffer.js`（以及 GLSL 同名 chunk）：
+  `GSPLAT_ID` 分支从 `writePcId(uId)` 改为 `writePcId(originalIndex)`。原实现写入的是
+  placementId（按元素），unified 的 id pass 因此只能读到同一个值；改后 id 真正是高斯源行号。
+- **18** `framework/graphics/render-pass-picker.js`：非 depth pick 的 pick 材质把
+  `alphaClip` / `alphaClipForward` 降到 `1e-6`。SplatRoom 的环模式显示完整足迹（A≤1），
+  若 id pass 仍按正常前向的 alphaClip 收缩/丢弃，就会出现“看得见的环点不中”。投影阶段传进来的
+  culling 阈值不变，所以不会凭空多出画面里没有的高斯。
+- **19** `framework/graphics/render-pass-picker.js` + `wgsl/chunks/gsplat/vert/gsplatHybrid.js`：
+  id pick 增加可选的 `SR_STATE_PICK` 分支，读取 SplatRoom 的 state 贴图与 `pickOp`，跳过
+  locked / 隐藏的 deleted / 不符合 add、remove、intersect 条件的行；`pickOp` 语义与主线
+  `splat-shader.ts` 的 PICK_PASS 一致。状态贴图由 `Picker.renderUnifiedIdPass` 通过
+  `globalThis.__SPLATROOM_PICK_STATE__` 临时传入。
+
+另外两处 SplatRoom 侧修正同样为选择一致性服务：
+
+- `camera.pickTarget` 新建独立的 RGBA8 拾取目标，不再复用会被正常渲染每帧改写的 workBuffer。
+- WebGL2 的 `readPixels` 行序是自底向上，`Picker` 在解码时翻转行序，使区域过滤/lasso 掩码与
+  屏幕上左上原点的像素坐标一致；同时修正了 CPU 投影椭圆的 NDC→像素 0.5 因子（此前选中区域是
+  显示环的 2 倍）。

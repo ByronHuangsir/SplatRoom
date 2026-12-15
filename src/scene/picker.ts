@@ -58,6 +58,147 @@ const half2Float = (h: number): number => {
     return float32[0];
 };
 
+/**
+ * Does a rotated screen-space ellipse overlap an axis-aligned pixel-center
+ * rectangle? Used by the through-depth ring footprint query so it no longer
+ * depends on a coarse 48x48 cell sample (which could miss thin footprints
+ * intersecting the marquee by only a few pixels).
+ *
+ * Both shapes are convex: if the ellipse center is in the rectangle, any
+ * rectangle corner is in the ellipse, or any rectangle edge crosses the
+ * ellipse boundary, the two overlap.
+ */
+const ellipseRectHit = (
+    cx: number, cy: number,
+    ax: number, ay: number,
+    bx: number, by: number,
+    rA: number, rB: number,
+    rx0: number, ry0: number, rx1: number, ry1: number
+): boolean => {
+    if (rA <= 0 || rB <= 0) {
+        return false;
+    }
+    if (cx >= rx0 && cx <= rx1 && cy >= ry0 && cy <= ry1) {
+        return true;
+    }
+    const inside = (x: number, y: number) => {
+        const dx = x - cx;
+        const dy = y - cy;
+        const u = (dx * ax + dy * ay) / rA;
+        const v = (dx * bx + dy * by) / rB;
+        return u * u + v * v <= 1;
+    };
+    if (inside(rx0, ry0) || inside(rx1, ry0) || inside(rx0, ry1) || inside(rx1, ry1)) {
+        return true;
+    }
+    const segmentHit = (x0: number, y0: number, x1: number, y1: number) => {
+        const u0 = ((x0 - cx) * ax + (y0 - cy) * ay) / rA;
+        const v0 = ((x0 - cx) * bx + (y0 - cy) * by) / rB;
+        const du = ((x1 - x0) * ax + (y1 - y0) * ay) / rA;
+        const dv = ((x1 - x0) * bx + (y1 - y0) * by) / rB;
+        const a = du * du + dv * dv;
+        if (a < 1e-18) {
+            return false;
+        }
+        const b = 2 * (u0 * du + v0 * dv);
+        const c = u0 * u0 + v0 * v0 - 1;
+        const disc = b * b - 4 * a * c;
+        if (disc < 0) {
+            return false;
+        }
+        const sq = Math.sqrt(disc);
+        const t0 = (-b - sq) / (2 * a);
+        const t1 = (-b + sq) / (2 * a);
+        return (t0 >= 0 && t0 <= 1) || (t1 >= 0 && t1 <= 1);
+    };
+    return segmentHit(rx0, ry0, rx1, ry0) ||
+        segmentHit(rx1, ry0, rx1, ry1) ||
+        segmentHit(rx1, ry1, rx0, ry1) ||
+        segmentHit(rx0, ry1, rx0, ry0);
+};
+
+/**
+ * Rasterize an arbitrary region predicate to per-row runs of covered pixels.
+ * Used by the through-depth footprint query for lasso/polygon masks, where a
+ * single rectangle test is not enough (SuperSplat represents these regions the
+ * same way, as x-intervals per render-target row).
+ */
+const buildRegionRuns = (
+    region: (px: number, py: number) => boolean,
+    x0: number, y0: number, w: number, h: number
+): number[][] => {
+    const rows: number[][] = new Array(h);
+    for (let r = 0; r < h; r++) {
+        const runs: number[] = [];
+        let start = -1;
+        const py = y0 + r + 0.5;
+        for (let c = 0; c < w; c++) {
+            const on = region(x0 + c + 0.5, py);
+            if (on) {
+                if (start < 0) {
+                    start = c;
+                }
+            } else if (start >= 0) {
+                runs.push(start, c - 1);
+                start = -1;
+            }
+        }
+        if (start >= 0) {
+            runs.push(start, w - 1);
+        }
+        rows[r] = runs;
+    }
+    return rows;
+};
+
+/** Test a projected ellipse against per-row mask runs (pixel centers). */
+const ellipseRowRunsHit = (
+    cx: number, cy: number,
+    ax: number, ay: number,
+    bx: number, by: number,
+    rA: number, rB: number,
+    x0: number, y0: number, w: number, h: number,
+    rows: number[][]
+): boolean => {
+    if (rA <= 0 || rB <= 0) {
+        return false;
+    }
+    const extentY = Math.abs(ay) * rA + Math.abs(by) * rB;
+    const yMin = Math.max(0, Math.floor(cy - extentY - y0 - 0.5) - 1);
+    const yMax = Math.min(h - 1, Math.ceil(cy + extentY - y0 - 0.5) + 1);
+    const aq = (ax * ax) / (rA * rA) + (bx * bx) / (rB * rB);
+    if (aq < 1e-18) {
+        return false;
+    }
+    for (let r = yMin; r <= yMax; r++) {
+        const runs = rows[r];
+        if (!runs || runs.length === 0) {
+            continue;
+        }
+        const yc = y0 + r + 0.5;
+        const dy = yc - cy;
+        const u = (dy * ay) / rA;
+        const v = (dy * by) / rB;
+        const bq = 2 * (u * ax / rA + v * bx / rB);
+        const cq = u * u + v * v - 1;
+        const disc = bq * bq - 4 * aq * cq;
+        if (disc < 0) {
+            continue;
+        }
+        const sq = Math.sqrt(disc);
+        const ex0 = cx + (-bq - sq) / (2 * aq);
+        const ex1 = cx + (-bq + sq) / (2 * aq);
+        for (let i = 0; i < runs.length; i += 2) {
+            const ix0 = x0 + runs[i] + 0.5;
+            const ix1 = x0 + runs[i + 1] + 0.5;
+            if (ex1 >= ix0 && ex0 <= ix1) {
+                return true;
+            }
+        }
+    }
+    return false;
+};
+
 class Picker {
     private device: GraphicsDevice;
     private scene: Scene;
@@ -66,19 +207,10 @@ class Picker {
     private depthRenderTarget: RenderTarget | null = null;
     private idRenderTarget: RenderTarget | null = null;
 
-    /**
-     * unified（引擎 GPU 排序）通路专用的 id 目标。
-     *
-     * 为什么不能直接用上面那个：引擎在这条通路上的绘制管线是**两个颜色附件**
-     * （cameraColor + workColor，见 camera.ts 的 splatTarget），而 camera 交给我们的
-     * id 目标是**单附件**的（就是 work 贴图本身）。附件数不匹配 ⇒ 引擎那一遍绘制记不进去
-     * ⇒ 读回来的是 work 贴图里的**残留数据**（实测：38160 个像素里 0 个合法 id，
-     * 值恒为 workColor 的残留）。所以这里按同样的附件结构单独建一个 MRT，读第 0 个附件。
-     */
-    private unifiedPickTarget: RenderTarget | null = null;
-
     /** unified 通路上"这次要拾取哪个元素"（prepareId 记下，readIds 用） */
     private cpuPickSplat: Splat | null = null;
+    /** Last selection op (add/remove/set) for op-aware id picking (SuperSplat parity). */
+    private pickOpMode: 'add' | 'remove' | 'set' | 'intersect' = 'set';
     /** 最近一次 CPU 拾取的耗时（ms）—— 探针/性能记录用 */
     lastCpuPickMs = 0;
 
@@ -112,14 +244,8 @@ class Picker {
     }
 
     /**
-     * 拾取用的目标：主线就是 camera 给的那一个。
-     *
-     * 这里**曾经**给 unified（引擎 GPU 排序）建过一个"与引擎同构的两附件 MRT"、并用
-     * `gsplatDirector` 里那个相机驱动引擎的拾取 pass —— 但那条路**结构上走不通**，证据（探针
-     * 54~64，见 docs/进度存档.md）：引擎拾取那一遍用的是**它自己的拾取材质**（绘制瞬间读到
-     * `matIsOurs = false`），写的是来自 `pcId` 流的 `vPickId`；而 `GSplatResource` 的流列表是写死的
-     * （没有 pcId），引擎自带的 id 又是 `placementId`（按元素、不是按高斯）⇒ 读回来恒为 0。
-     * unified 因此改走 `src/splat/cpu-pick.ts` 的 CPU 实现，这里不再需要那条分支。
+     * 拾取用的目标：camera 提供的专用 RGBA8 render target（见 camera.pickTarget）。
+     * 它与正常渲染的 workBuffer 分开，id pass 写入后不会被下一帧画面覆盖。
      */
     private get pickTarget(): RenderTarget | null {
         return this.idRenderTarget;
@@ -137,12 +263,11 @@ class Picker {
         // The CPU picker is used by the unified id path and by the X-Ray
         // "through all depths" footprint path on both backends.
         this.cpuPickSplat = splat;
+        this.pickOpMode = mode;
 
-        // unified（引擎 GPU 排序）通路：**不走**这里的 GPU id pass。
-        // 引擎在这条路上的拾取那一遍用的是它自己的材质（`matIsOurs = false`），写的是来自
-        // `pcId` 流的 `vPickId`，而资源格式里根本没有 pcId 流、引擎自带的 id 又是 placementId
-        // —— 实测读回来恒为 0（探针 54~64，见 docs/进度存档.md）。所以这条路改走 CPU 实现：
-        // 这里只记下"要拾取哪个元素"，真正的计算在 readIds 里（见 cpu-pick.ts）。
+        // unified（引擎 GPU 排序）通路：id pass 在 readIds / pickVisibleIds 里由
+        // renderUnifiedIdPass 触发（引擎 pick 材质经补丁 17/18/19 写源行号、完整足迹和
+        // state/op 过滤）。主线才在这里同步渲染 id pass。两条路都先记下目标 splat 和 op。
         if ((globalThis as any).__SPLATROOM_UNIFIED__ === true) {
             return;
         }
@@ -515,6 +640,16 @@ class Picker {
             (camera as any).mainCamera.getPosition() :
             (camera as any).camera?.entity?.getPosition?.();
         const rayDir = new Float64Array(3);
+        // Through-depth footprint: a rectangle uses an exact ellipse/rect test;
+        // an arbitrary alpha/lasso region is rasterized to per-row runs and tested
+        // exactly against the ellipse (SuperSplat's footprintIntersect semantics).
+        const exactRect = !visibleOnly && !region;
+        const exactMaskRows = (!visibleOnly && !exactRect && region) ?
+            buildRegionRuns(region, px0, py0, px1 - px0, py1 - py0) : null;
+        const rectX0 = px0 + 0.5;
+        const rectY0 = py0 + 0.5;
+        const rectX1 = px1 - 0.5;
+        const rectY1 = py1 - 0.5;
         let kept = 0;
         for (let ci = 0; ci < m2; ci++) {
             const id = candidates[ci];
@@ -561,6 +696,24 @@ class Picker {
             const by1 = -ell.dirX;
             const rA = ell.rA;
             const rB = ell.rB;
+            if (exactRect) {
+                if (ellipseRectHit(
+                    center[0], center[1], ax1, ay1, bx1, by1, rA, rB,
+                    rectX0, rectY0, rectX1, rectY1
+                )) {
+                    covers[ci] = 1;
+                }
+                continue;
+            }
+            if (exactMaskRows) {
+                if (ellipseRowRunsHit(
+                    center[0], center[1], ax1, ay1, bx1, by1, rA, rB,
+                    px0, py0, px1 - px0, py1 - py0, exactMaskRows
+                )) {
+                    covers[ci] = 1;
+                }
+                continue;
+            }
             const o = ci * 8;
             geo[o] = center[0];
             geo[o + 1] = center[1];
@@ -791,28 +944,22 @@ class Picker {
 
     // Read rectangle of splat IDs using normalized coordinates (0-1 range) (after prepareId)
     /**
-     * unified 通路的 **GPU id 拾取**（SuperSplat 3.3.0 同款）。
+     * unified 通路的 **GPU id 拾取**（SuperSplat 同款：渲染一遍 id 缓冲再按像素读回）。
      *
-     * 为什么必须走 GPU（2026-10-27 读 SuperSplat 源码后的结论）：
-     *   SuperSplat 的拾取是"**渲染一遍 id 缓冲 + 读回**"，命中判定、遮挡、取最前全部由
-     *   GPU 完成（id pass 只 `radius > 1` 才 discard，不做 alpha 阈值；每像素由绘制顺序
-     *   决定谁赢 ⇒ 天然是"最前面的那个"）。**零 CPU 数学** ⇒ 永远与画面一致。
-     *   我们此前在 CPU 上重新实现这套语义（2σ/2√2σ、alpha 阈值、遮挡、排序），
-     *   每一处细节都会与 GPU 的实际光栅化/排序有偏差 ⇒ 这就是"越修越乱"的根源。
-     *
-     * 落地要点（引擎侧，见 src/splat/unified-material.ts 的 enableUnifiedGpuIdPicking）：
-     *   ① `scene.gsplat.enableIds = true` ⇒ work buffer 格式里有 pcId 流；
-     *   ② 资源侧补一条 pcId 流并填 `[0..numSplats)`（探针 64 的死路由此突破）；
-     *   ③ 强制 work buffer 重建，让投影器读到新的 pcId。
-     *   之后引擎的 SHADER_PICK 那一遍就用**我们的 unified 材质**（PICK_PASS + srPickMode）
-     *   把高斯行号写进 id 缓冲。
+     * 引擎侧三处补丁让这条路径真正可用（scripts/apply-patches.js）：
+     *   17. copyToWorkbuffer 把 **源行号** 写进 pcId（原先写 placementId，所有高斯同 id）；
+     *   18. id pick 用完整足迹，不按 alphaClip 收缩/丢弃（与环的 A≤1 边缘一致）；
+     *   19. 引擎 pick 材质读取 SplatRoom state 贴图和 pickOp，隐藏/锁定/未选中的行
+     *       在绘制前就被 discard（add/remove/set 过滤与主线一致）。
+     * 之后引擎的 SHADER_PICK 用 `_pickMaterial` 的 vPickId 把行号写进专用 id target。
+     * SuperSplat 也用同一套 GPU 光栅化/可见性，因此命中与画面逐像素一致。
      */
     private unifiedGpuIdReady = false;
     private unifiedGpuIdSplat: Splat | null = null;
-    /** GPU id 路线已判定不可用（unified 的 gsplat 绘制不走 layer mesh instance 路径 ⇒ 引擎 picker 抓不到）*/
+    /** GPU id 路线（shader/读回/初始化）失败后永久退回 CPU，避免每次点选都重建 work buffer。 */
     private unifiedGpuIdDisabled = false;
 
-    /** 渲染引擎的 id pass（我们的 unified 材质在 PICK_PASS 下写高斯行号）。 */
+    /** 渲染引擎的 id pass（引擎 pick 材质经补丁 17/18/19 写源行号）。 */
     private renderUnifiedIdPass(splat: Splat): boolean {
         const target = this.pickTarget;
         if (!target) {
@@ -822,15 +969,28 @@ class Picker {
         splats.forEach((s) => {
             s.entity.enabled = (s === splat);
         });
+        // 引擎 id pass 不知道 SplatRoom 的逐点状态；把当前 splat 的状态贴图交给引擎补丁
+        // 19（RenderPassPicker → SR_STATE_PICK）。隐藏（locked）与未显示的 deleted 行
+        // 在 pick 里直接丢弃，不参与遮挡。showDeleted 打开时 deleted 行仍可被拾取，
+        // 与 SplatRoom 的现有选择语义一致。
+        const prevPickState = (globalThis as any).__SPLATROOM_PICK_STATE__;
+        const stateTexture = (splat as any).stateTexture;
+        const pickOp = this.pickOpMode === 'add' ? 0 : this.pickOpMode === 'remove' || this.pickOpMode === 'intersect' ? 1 : 2;
+        (globalThis as any).__SPLATROOM_PICK_STATE__ = stateTexture ? {
+            texture: stateTexture,
+            width: stateTexture.width || 1,
+            skipMask: 2 | (splat.showDeleted ? 0 : 4),
+            pickOp
+        } : null;
         try {
-            // 让这次绘制走"写高斯行号"那条分支（材质每帧会被 update 钩子重置，
-            // 但 pick pass 是同步提交，render 之后立刻恢复即可）。
+            // 保留这个开关：如果有路径回落到我们的 unified 材质，srPickMode=1 会写行号；
+            // 常态的引擎 pick 材质通过 pcId/补丁 17 得到同一行号。
             const mat = (globalThis as any).__SPLATROOM_UNIFIED_MATERIAL__ as any;
             const prev = mat?.getParameter?.('srPickMode')?.data;
             if (mat?.setParameter) {
                 mat.setParameter('srPickMode', 1);
             }
-            this.device.scope.resolve('pickOp').setValue(2);
+            this.device.scope.resolve('pickOp').setValue(pickOp);
             this.device.scope.resolve('pickMode').setValue(0);
             this.renderPass.blendState = BlendState.NOBLEND;
             this.renderPass.init(target);
@@ -845,6 +1005,7 @@ class Picker {
             console.warn('[Picker] unified GPU id pass 失败：', e);
             return false;
         } finally {
+            (globalThis as any).__SPLATROOM_PICK_STATE__ = prevPickState;
             splats.forEach((s) => {
                 s.entity.enabled = true;
             });
@@ -853,6 +1014,37 @@ class Picker {
 
     /** unified 通路读 id 缓冲（RGBA8，每像素 = 一个高斯行号）。 */
     private async readIdsUnifiedGpu(x: number, y: number, width: number, height: number): Promise<number[] | null> {
+        const rect = this.idPixelRect(x, y, width, height);
+        if (!rect) {
+            return null;
+        }
+        return await this.readUnifiedGpuPixels(rect.px, rect.py, rect.pw, rect.ph);
+    }
+
+    /**
+     * 把归一化矩形换算成 id pass 上的实际像素矩形。`pickVisibleIds` 与读回共用同一份换算，
+     * 这样逐像素过滤区域时，数组下标和屏幕像素坐标不会错位。
+     */
+    private idPixelRect(x: number, y: number, width: number, height: number) {
+        const rt = this.pickTarget;
+        if (!rt) {
+            return null;
+        }
+        const px = Math.max(0, Math.floor(x * rt.width));
+        const py = Math.max(0, Math.floor(y * rt.height));
+        if (px >= rt.width || py >= rt.height) {
+            return null;
+        }
+        const pw = Math.max(1, Math.min(rt.width - px, Math.ceil((x + width) * rt.width) - px));
+        const ph = Math.max(1, Math.min(rt.height - py, Math.ceil((y + height) * rt.height) - py));
+        if (pw <= 0 || ph <= 0) {
+            return null;
+        }
+        return { px, py, pw, ph };
+    }
+
+    /** Read the unified GPU id buffer for an explicit pixel rectangle. */
+    private async readUnifiedGpuPixels(px: number, py: number, pw: number, ph: number): Promise<number[] | null> {
         const splat = this.cpuPickSplat;
         if (!splat || this.unifiedGpuIdDisabled) {
             return null;
@@ -879,38 +1071,167 @@ class Picker {
             return null;
         }
         // ③ 读回并校验：**全是 0（含没有背景 0xffffffff）= 这一遍根本没画**
-        //    （unified 的 gsplat 绘制不走 layer mesh instance 路径 ⇒ 引擎 RenderPassPicker
-        //      抓不到它 ⇒ 连 clear 都不执行）。此时永久退回 CPU，别每次点选都重建 work buffer。
+        //    （shader/管线失败或 pick pass 没有初始化）。此时永久退回 CPU，别每次点选都重建。
         const rt = this.pickTarget;
         if (!rt) {
             return null;
         }
-        const px = Math.floor(x * rt.width);
-        const py = Math.floor(y * rt.height);
-        const pw = Math.max(1, Math.min(rt.width - px, Math.ceil((x + width) * rt.width) - px));
-        const ph = Math.max(1, Math.min(rt.height - py, Math.ceil((y + height) * rt.height) - py));
-        const texY = this.device.isWebGL2 ? rt.height - py - ph : py;
+        const x0 = Math.max(0, Math.min(rt.width, Math.floor(px)));
+        const y0 = Math.max(0, Math.min(rt.height, Math.floor(py)));
+        const x1 = Math.max(x0, Math.min(rt.width, Math.ceil(px + pw)));
+        const y1 = Math.max(y0, Math.min(rt.height, Math.ceil(py + ph)));
+        const rw = x1 - x0;
+        const rh = y1 - y0;
+        if (rw <= 0 || rh <= 0) {
+            return [];
+        }
+        const texY = this.device.isWebGL2 ? rt.height - y0 - rh : y0;
         let pixels: Uint8Array | Uint32Array | Float32Array | Uint16Array;
         try {
-            pixels = await rt.colorBuffer.read(px, texY, pw, ph, { renderTarget: rt, immediate: true });
+            pixels = await rt.colorBuffer.read(x0, texY, rw, rh, { renderTarget: rt, immediate: true });
         } catch (e) {
             this.unifiedGpuIdDisabled = true;
             return null;
         }
         const out: number[] = [];
         let anyNonZero = false;
-        for (let i = 0; i < pixels.length; i += 4) {
-            const id = ((pixels[i] | (pixels[i + 1] << 8) | (pixels[i + 2] << 16) | (pixels[i + 3] << 24)) >>> 0);
-            if (id !== 0) {
-                anyNonZero = true;
+        const reverseRows = this.device.isWebGL2 && rh > 1;
+        for (let yy = 0; yy < rh; yy++) {
+            const srcY = reverseRows ? rh - 1 - yy : yy;
+            for (let xx = 0; xx < rw; xx++) {
+                const i = (srcY * rw + xx) * 4;
+                // Engine `encodePickOutput` packs as R=byte2, G=byte1, B=byte0, A=byte3
+                // (see playcanvas wgsl/chunks/common/frag/pick). The main-line shader
+                // writes the little-endian order instead, so this unified path needs
+                // its own decode.
+                const id = ((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2] | (pixels[i + 3] << 24)) >>> 0;
+                if (id !== 0) {
+                    anyNonZero = true;
+                }
+                out.push(id);
             }
-            out.push(id);
         }
         if (!anyNonZero) {
             this.unifiedGpuIdDisabled = true;
             return null;
         }
         return out;
+    }
+
+    /** Main-line (WebGL2 / non-unified) id pass read for an explicit pixel rectangle. */
+    private async readMainlineGpuPixels(px: number, py: number, pw: number, ph: number): Promise<number[] | null> {
+        const rt = this.pickTarget;
+        if (!rt) {
+            return null;
+        }
+        const x0 = Math.max(0, Math.min(rt.width, Math.floor(px)));
+        const y0 = Math.max(0, Math.min(rt.height, Math.floor(py)));
+        const x1 = Math.max(x0, Math.min(rt.width, Math.ceil(px + pw)));
+        const y1 = Math.max(y0, Math.min(rt.height, Math.ceil(py + ph)));
+        const rw = x1 - x0;
+        const rh = y1 - y0;
+        if (rw <= 0 || rh <= 0) {
+            return [];
+        }
+        const texY = this.device.isWebGL2 ? rt.height - y0 - rh : y0;
+        try {
+            const pixels = await rt.colorBuffer.read(x0, texY, rw, rh, {
+                renderTarget: rt,
+                immediate: true
+            });
+            const out: number[] = [];
+            // WebGL readPixels returns rows bottom-up. The pick target's y coordinate is
+            // already flipped above, so re-order the rows to the same top-down convention
+            // the rest of the picker uses (region filters, lasso masks, etc.).
+            const reverseRows = this.device.isWebGL2 && rh > 1;
+            for (let yy = 0; yy < rh; yy++) {
+                const srcY = reverseRows ? rh - 1 - yy : yy;
+                const base = srcY * rw * 4;
+                for (let xx = 0; xx < rw; xx++) {
+                    const i = base + xx * 4;
+                    out.push(
+                        (pixels[i] |
+                        (pixels[i + 1] << 8) |
+                        (pixels[i + 2] << 16) |
+                        (pixels[i + 3] << 24)) >>> 0
+                    );
+                }
+            }
+            return out;
+        } catch {
+            return null;
+        }
+    }
+
+    /** GPU id buffer for a pixel rectangle; null = GPU path unavailable (caller falls back). */
+    private async readGpuIdPixels(px: number, py: number, pw: number, ph: number): Promise<number[] | null> {
+        if ((globalThis as any).__SPLATROOM_UNIFIED__ === true) {
+            return await this.readUnifiedGpuPixels(px, py, pw, ph);
+        }
+        return await this.readMainlineGpuPixels(px, py, pw, ph);
+    }
+
+    /**
+     * SuperSplat-style visible-surface pick: read the id buffer over a normalized
+     * screen region, optionally filtered by a per-pixel region test, and return
+     * the unique front-most splat rows. `null` means the GPU id path is unavailable
+     * and the caller should use the legacy CPU approximation.
+     *
+     * This is what "X-Ray off" selection must use in BOTH Centers and Rings mode:
+     * the id buffer is the same rasterization/visibility the frame itself used, so
+     * the picked Gaussians are exactly the visible ones under the gesture.
+     */
+    async pickVisibleIds(
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        region?: (px: number, py: number) => boolean
+    ): Promise<number[] | null> {
+        const rect = this.idPixelRect(x, y, width, height);
+        if (!rect) {
+            return null;
+        }
+        const ids = await this.readGpuIdPixels(rect.px, rect.py, rect.pw, rect.ph);
+        if (!ids) {
+            return null;
+        }
+        const numSplats = this.cpuPickSplat?.splatData?.numSplats ?? 0;
+        const set = new Set<number>();
+        for (let yy = 0; yy < rect.ph; yy++) {
+            const row = yy * rect.pw;
+            for (let xx = 0; xx < rect.pw; xx++) {
+                const id = ids[row + xx];
+                if (id === 0xFFFFFFFF || id < 0 || id >= numSplats) {
+                    continue;
+                }
+                if (region && !region(rect.px + xx + 0.5, rect.py + yy + 0.5)) {
+                    continue;
+                }
+                set.add(id);
+            }
+        }
+        return Array.from(set);
+    }
+
+    /** Front-most visible id at one render-target pixel (SuperSplat surface click). */
+    async pickVisibleIdAtPixel(px: number, py: number): Promise<number | null> {
+        const rt = this.pickTarget;
+        if (!rt) {
+            return null;
+        }
+        const x = Math.max(0, Math.min(rt.width - 1, Math.floor(px)));
+        const y = Math.max(0, Math.min(rt.height - 1, Math.floor(py)));
+        const ids = await this.readGpuIdPixels(x, y, 1, 1);
+        if (!ids) {
+            return null;
+        }
+        const id = ids[0];
+        const numSplats = this.cpuPickSplat?.splatData?.numSplats ?? 0;
+        if (id === 0xFFFFFFFF || id < 0 || id >= numSplats) {
+            return -1;
+        }
+        return id;
     }
 
     async readIds(x: number, y: number, width: number, height: number): Promise<number[]> {
@@ -922,45 +1243,12 @@ class Picker {
             }
             return (await this.readIdsCpu(x, y, width, height)).ids;
         }
-
-        const rt = this.pickTarget;
-        if (!rt) {
+        const rect = this.idPixelRect(x, y, width, height);
+        if (!rect) {
             return [];
         }
-
-        const colorBuffer = rt.colorBuffer;
-
-        // Convert normalized coordinates to render target pixels
-        const px = Math.floor(x * rt.width);
-        const py = Math.floor(y * rt.height);
-        const pw = Math.max(1, Math.ceil((x + width) * rt.width) - px);
-        const ph = Math.max(1, Math.ceil((y + height) * rt.height) - py);
-
-        // Flip Y for texture read on WebGL (texture origin is bottom-left)
-        const texY = this.device.isWebGL2 ? rt.height - py - ph : py;
-
-        // Read pixels using texture.read() API.
-        // `immediate: true` matters on the WebGPU backend: the copy is recorded into the
-        // current command encoder, which PlayCanvas only submits at a frame boundary, so a
-        // deferred map can resolve before the pick pass has actually been submitted and
-        // return an empty buffer (picking came back as all zeros on WebGPU).
-        const pixels = await colorBuffer.read(px, texY, pw, ph, {
-            renderTarget: rt,
-            immediate: true
-        });
-
-        const result: number[] = [];
-        for (let i = 0; i < pw * ph; i++) {
-            // Use >>> 0 to convert signed 32-bit to unsigned (so 0xffffffff instead of -1)
-            result.push(
-                (pixels[i * 4] |
-                (pixels[i * 4 + 1] << 8) |
-                (pixels[i * 4 + 2] << 16) |
-                (pixels[i * 4 + 3] << 24)) >>> 0
-            );
-        }
-
-        return result;
+        const result = await this.readMainlineGpuPixels(rect.px, rect.py, rect.pw, rect.ph);
+        return result ?? [];
     }
 
     // Prepare for depth picking by rendering the specified splat

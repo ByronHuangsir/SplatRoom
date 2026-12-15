@@ -148,6 +148,14 @@ class Camera extends Element {
     splatTarget: RenderTarget;
     colorTarget: RenderTarget;
     workTarget: RenderTarget;
+    /**
+     * Dedicated RGBA8 target for the id pass. It must NOT be the shared workTarget:
+     * workTarget is re-rendered by the normal splat pass every frame, so a pick
+     * pass read outside that exact instant can see selection/overlay bytes instead
+     * of splat ids (the long-standing "clicked ring vs selected splat" mismatch).
+     * A private target keeps the id pass stable until the next pick.
+     */
+    pickTarget: RenderTarget;
 
     // Render passes
     clearPass: RenderPass;
@@ -814,6 +822,7 @@ class Camera extends Element {
 
             const colorBuffer = createTexture('cameraColor', width, height, PIXELFORMAT_RGBA16F);
             const workBuffer = createTexture('workColor', width, height, PIXELFORMAT_RGBA8);
+            const pickBuffer = createTexture('pickId', width, height, PIXELFORMAT_RGBA8);
             const depthBuffer = createTexture('cameraDepth', width, height, PIXELFORMAT_DEPTH);
 
             // create main render target
@@ -844,15 +853,23 @@ class Camera extends Element {
                 autoResolve: false
             });
 
-            // create work buffer (used for picking, overlay output, and other operations)
+            // create work buffer (selection overlay output and other auxiliary reads; picking
+            // uses its own target below so normal frames cannot overwrite it)
             this.workTarget = new RenderTarget({
                 colorBuffer: workBuffer,
                 depth: false,
                 autoResolve: false
             });
 
+            // dedicated id render target (never written by the normal render passes)
+            this.pickTarget = new RenderTarget({
+                colorBuffer: pickBuffer,
+                depth: false,
+                autoResolve: false
+            });
+
             // set picker render targets
-            this.picker.setRenderTargets(this.colorTarget, this.workTarget);
+            this.picker.setRenderTargets(this.colorTarget, this.pickTarget);
 
             // clear all targets
             this.clearPass.init(this.splatTarget);
@@ -888,10 +905,11 @@ class Camera extends Element {
             this.camera.framePasses = [this.clearPass, this.mainPass, this.splatPass, this.gizmoPass, this.finalPass];
         } else {
             // resize existing render targets
-            const { splatTarget, colorTarget, workTarget } = this;
+            const { splatTarget, colorTarget, workTarget, pickTarget } = this;
 
             mainTarget.resize(width, height);
             workTarget.resize(width, height);
+            pickTarget.resize(width, height);
             colorTarget.resize(width, height);
             splatTarget.resize(width, height);
         }
@@ -1266,6 +1284,20 @@ class Camera extends Element {
      */
     pickRectFootprintAll(x: number, y: number, width: number, height: number, region?: (px: number, py: number) => boolean) {
         return this.picker.pickRectFootprintAll(x, y, width, height, region);
+    }
+
+    /**
+     * SuperSplat-style visible-surface pick (X-Ray off): GPU id buffer,
+     * deduplicated and optionally filtered to the gesture's per-pixel region.
+     * Returns null when the GPU id path is unavailable.
+     */
+    pickVisibleIds(x: number, y: number, width: number, height: number, region?: (px: number, py: number) => boolean) {
+        return this.picker.pickVisibleIds(x, y, width, height, region);
+    }
+
+    /** Front-most visible id at one render-target pixel (surface click). */
+    pickVisibleIdAtPixel(px: number, py: number) {
+        return this.picker.pickVisibleIdAtPixel(px, py);
     }
 
     // render the depth pass (front-most surface depth per pixel), used by the

@@ -1846,9 +1846,13 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                 };
                 if (surfaceOnly) {
                     if (footprintPick) {
-                        // 环模式 + X-Ray 关：可见表面 footprint 拾取。矩形走 footprint；
-                        // 套索/多边形传 region.contains；其它回退到非 footprint 的 pickRect。
-                        const pick = await phase('ringsPick', () => (spec.kind === 'rect' ?
+                        // 环模式 + X-Ray 关 = SuperSplat 的 GPU id 拾取：
+                        // 同一帧/同一投影/同一栅格化，按像素取最前 id，再按手势形状过滤。
+                        // 不再用 CPU 的 ~48×48 粗 z-buffer（它与真实画面不一致，正是“选了画面外/漏画面内”的根因）。
+                        const gpuPick = await phase('ringsGpuPick', () => scene.camera.pickVisibleIds(
+                            n0.x, n0.y, n0.w, n0.h, region.contains
+                        ));
+                        const pick = gpuPick !== null ? gpuPick : await phase('ringsPick', () => (spec.kind === 'rect' ?
                             scene.camera.pickRectFootprint(n0.x, n0.y, n0.w, n0.h) :
                             spec.kind === 'alpha' ?
                                 scene.camera.pickRectFootprint(n0.x, n0.y, n0.w, n0.h, region.contains) :
@@ -1863,10 +1867,13 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                                 }
                             }
                         });
-                        console.log(`[v3] rings pick (${spec.kind === 'rect' ? 'rect+footprint' : 'V2 logic'}): ${picked.size} ids`);
+                        console.log(`[v3] rings surface pick (${gpuPick !== null ? 'GPU id' : 'CPU fallback'}): ${picked.size} ids`);
                     } else {
-                        // 中心模式 + X-Ray 关：解析掩码里只留“每像素最前表面”的 id。
-                        const pick = await phase('surfacePick', () => scene.camera.pickRectCpu(n0.x, n0.y, n0.w, n0.h));
+                        // 中心模式 + X-Ray 关：SuperSplat 的 visible centers =
+                        // **全屏** GPU 可见 id ∩ 中心在区域内的掩码。可见性不能在区域外重算：
+                        // 一个中心在框内、但只在框外有可见像素的高斯，SuperSplat 仍算可见。
+                        const gpuPick = await phase('centersGpuPick', () => scene.camera.pickVisibleIds(0, 0, 1, 1));
+                        const pick = gpuPick !== null ? gpuPick : await phase('surfacePick', () => scene.camera.pickRectCpu(n0.x, n0.y, n0.w, n0.h));
                         const visible = new Uint8Array(numSplats);
                         let visibleCount = 0;
                         for (let i = 0; i < pick.length; i++) {
@@ -1884,7 +1891,7 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                             }
                         });
                         visiblePickMask = visible;
-                        console.log(`[v3] centers surface pick: ${visibleCount} ids`);
+                        console.log(`[v3] centers surface pick (${gpuPick !== null ? 'GPU id' : 'CPU fallback'}): ${visibleCount} ids`);
                     }
                 } else {
                     // 环模式 + X-Ray 开：footprint 全深度拾取（不按前表面裁）。
@@ -1929,15 +1936,51 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
             });
         }
 
-        // 环模式单击：**点击点落在哪个高斯的 2σ 投影椭圆内**。
-        //
-        // 这就是 SuperSplat GPU id 拾取的语义等价物：SuperSplat 把每个高斯的 2σ 投影椭圆
-        // 栅格化到像素、每像素留最前 id，所以"点哪儿选哪儿最前那个" —— 不需要中心点离点击近。
-        // unified 通路给不出逐高斯 id（探针 64 已证伪），所以这里用主线程的椭圆判定
-        // （ellipsePickAll：3 主轴投影 → 2×2 协方差 → 特征分解 → 判点击点落在椭圆内）替代。
-        // X-Ray 关时取**中心深度最前**的一个（与 id 拾取"最前表面"同义）；X-Ray 开时
-        // 整条射线上的全部椭圆命中都选中。点空白处 = 没有椭圆覆盖 = 不选。
-        if (spec.kind === 'point' && footprintPick && entries.length) {
+        // SuperSplat 的表面单击：不看中心/椭圆，直接取点击像素 id pass 的**最前高斯**。
+        // 环和中心两种模式在 X-Ray 关时都是这一条；id pass 与画面同源，所见即所点。
+        let pointSurfaceHandled = false;
+        if (spec.kind === 'point' && surfaceOnly && entries.length) {
+            const picks: (number | null)[] = [];
+            let allGpu = true;
+            for (const entry of entries) {
+                scene.camera.pickPrep(entry.splat, opKind);
+                const id = await scene.camera.pickVisibleIdAtPixel(spec.x, spec.y);
+                if (id === null) {
+                    allGpu = false;
+                    break;
+                }
+                picks.push(id);
+            }
+            if (allGpu) {
+                for (let e = 0; e < entries.length; e++) {
+                    const entry = entries[e];
+                    const id = picks[e];
+                    entry.hit.fill(0);
+                    entry.managed.fill(0);
+                    if (id !== null && id >= 0 && id < entry.hit.length) {
+                        entry.hit[id] = 255;
+                        entry.managed[id] = 1;
+                    }
+                    for (let i = 0; i < entry.preMask.length; i++) {
+                        if (entry.preMask[i] !== 0) {
+                            entry.managed[i] = 1;
+                        }
+                    }
+                    entry.ringPick = entry.hit;
+                    entry.visiblePick = null;
+                    if (id !== null && id >= 0) {
+                        console.log(`[v3] surface point GPU pick: #${id}`);
+                    } else {
+                        console.log('[v3] surface point GPU pick: empty');
+                    }
+                }
+                pointSurfaceHandled = true;
+            }
+        }
+
+        // 旧路径（GPU id 不可用时回退）：环模式单击用主线程椭圆判定。
+        // X-Ray 关时取中心深度最前；X-Ray 开时整条射线上的全部椭圆命中都选中。
+        if (spec.kind === 'point' && footprintPick && entries.length && !(surfaceOnly && pointSurfaceHandled)) {
             const cam = scene.camera;
             const proj = cam.camera.projectionMatrix.data;
             const focalPx = 0.5 * pose.height * proj[5];
@@ -1991,7 +2034,7 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
 
         // 中心模式 + X-Ray 关：单击同样只在解析掩码（中心点落在点击框内）里保留
         // 每像素最前表面的采样；X-Ray 开时上面的解析掩码已经是穿透全深度。
-        if (spec.kind === 'point' && !footprintPick && surfaceOnly && entries.length) {
+        if (spec.kind === 'point' && !footprintPick && surfaceOnly && entries.length && !pointSurfaceHandled) {
             const n0 = {
                 x: bounds.x0 / pose.width,
                 y: bounds.y0 / pose.height,

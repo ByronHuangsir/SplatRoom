@@ -75,7 +75,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         const checks = [
             { name: '① GPU id 路径可用（返回数组）', pass: result.gpuReturned === true, detail: `len=${result.gpuLen}` },
             { name: '② GPU id 非全 0（真的写进了逐高斯 id）', pass: result.gpuAllZero === false, detail: `unique=${JSON.stringify(result.gpuUnique)}` },
-            { name: '③ GPU id 落在 [0,numSplats) 内', pass: result.gpuOutOfRange === 0 && result.gpuInRange.length > 0, detail: `in=${result.gpuInRange.length} out=${result.gpuOutOfRange}` },
+            { name: '③ GPU id 落在 [0,numSplats) 内', pass: result.gpuOutOfRange.length === 0 && result.gpuInRange.length > 0, detail: `in=${result.gpuInRange.length} out=${result.gpuOutOfRange.length}` },
             { name: '④ 无 console/page error', pass: errors.length === 0, detail: errors.slice(0, 3).join(' | ') }
         ];
         const failed = checks.filter(c => !c.pass).length;

@@ -21,7 +21,11 @@
  *   · minContribution 剔除：引擎 compute 版（含 J2）`opacity × 2π × √det < 3`（gsplat-params
  *     默认 3）⇒ 该高斯进不了 tile ⇒ 渲染根本不画 ⇒ 拾取也不认
  *   · CPU 屏幕坐标 y 向下（渲染 NDC y 向上）⇒ 叉积项 b 变号
- *   · 特征分解 λ2 钳 0.1；半轴 l = 2×min(√(2λ), vmin)，vmin = min(1024, min(W,H))
+ *   · 特征分解 λ2 钳 0.1；引擎顶点里的 quad 半轴是 2×min(√(2λ), vmin)（vmin = min(1024, min(W,H))），
+ *     但那是换算到 clip 前的量：projection 的 NDC 到像素还要乘 1/2（viewport_size 的倒数只到 NDC，
+ *     clip→NDC 再 ×0.5 才到像素）。所以**屏幕上真正看见的环半径**是 min(√(2λ), vmin)。
+ *     ⚠️ 曾经漏掉这个 1/2：CPU 判定椭圆、点选和轮廓采样都比渲染环大一倍 ——
+ *     这正是用户长期反馈的“光标点击/框选的区域和实际被选中的高斯球不一致”的根因。
  */
 
 /** 引擎 gsplat-params.js 的 minContribution 默认值（渲染不画 ⇒ 拾取不认）。 */
@@ -139,8 +143,11 @@ export const computeSplatEllipse2D = (
     const l1 = mid + rad;
     const l2 = Math.max(mid - rad, 0.1);
     const vmin = Math.min(1024, Math.min(viewportW, viewportH));
-    const rA = 2 * Math.min(Math.sqrt(2 * l1), vmin);
-    const rB = 2 * Math.min(Math.sqrt(2 * l2), vmin);
+    // Screen-space support boundary: the engine's cached/vertex axis is
+    // 2 * min(sqrt(2λ), vmin) before the NDC→pixel 0.5 conversion. The visible
+    // ring (and the id pass) therefore has half-axis min(sqrt(2λ), vmin).
+    const rA = Math.min(Math.sqrt(2 * l1), vmin);
+    const rB = Math.min(Math.sqrt(2 * l2), vmin);
 
     // 主轴方向（y 向下系；引擎 diagonalVector 公式在翻转系下 b 已变号，形式不变）
     let dx = b, dy = l1 - a;

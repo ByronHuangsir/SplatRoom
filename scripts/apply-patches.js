@@ -1253,4 +1253,184 @@ if (!patch16Enabled) {
     console.log('[SKIP] Patch 16: hybrid renderer not found');
 }
 
+// Patch 17（**正确性补丁**，2026-12-15）：unified 的 pcId 写「源行号」，不是 placementId。
+//
+// 症状：WebGPU 默认（unified）通路上，表面拾取/框选与画面上的环、高斯不一致。
+// 根因：引擎的 copyToWorkbuffer 把 `uId`（= placementId，按元素）写进 pcId 流，于是
+// 同一 placement 的所有高斯在 id pass 里都是同一个值；engine 的 pick 材质再把
+// `vPickId` 写进颜色，无法逐高斯拾取。copy 着色器里本来就有每高斯的 `originalIndex`
+// （= work buffer 的源行号），把它写入 pcId 即可让 GPU id pick 真正按高斯行号工作。
+// 对应 `enableUnifiedGpuIdPicking` 的 pcId 路径；`picker.ts` 再按引擎 WGSL
+// `encodePickOutput` 的字节序解码。SplatRoom patch 17。
+const copyWgslPath = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'frag', 'gsplatCopyToWorkbuffer.js');
+const copyGlslPath = path.join(pcRoot, 'scene', 'shader-lib', 'glsl', 'chunks', 'gsplat', 'frag', 'gsplatCopyToWorkbuffer.js');
+const patch17 = (file, from, to) => {
+    if (!fs.existsSync(file)) {
+        console.log('[SKIP] Patch 17: ' + file + ' not found');
+        return;
+    }
+    const content = fs.readFileSync(file, 'utf8');
+    if (content.includes(to)) {
+        console.log('[OK] Patch 17 already applied: ' + path.basename(file) + ' writes originalIndex to pcId');
+        return;
+    }
+    if (!content.includes(from)) {
+        console.log('[FAIL] Patch 17: anchor not found in ' + path.basename(file));
+        process.exitCode = 1;
+        return;
+    }
+    fs.writeFileSync(file, content.replace(from, to));
+    console.log('[APPLIED] Patch 17: ' + path.basename(file) + ' writes originalIndex to pcId');
+};
+patch17(
+    copyWgslPath,
+    'writePcId(vec4u(uniform.uId, 0u, 0u, 0u));',
+    'writePcId(vec4u(originalIndex, 0u, 0u, 0u));'
+);
+patch17(
+    copyGlslPath,
+    'writePcId(uvec4(uId, 0u, 0u, 0u));',
+    'writePcId(uvec4(originalIndex, 0u, 0u, 0u));'
+);
+
+// Patch 18（**所见即所点**，2026-12-15）：id pick 使用**完整高斯足迹**，不按 alphaClip 收缩。
+//
+// 引擎的 pick 材质（unified 的 GSplatHybridRenderer._pickMaterial）沿用了正常前向绘制的
+// vertex/fragment alphaClip：alpha 低于阈值的碎片被 discard，quad 还会按 alphaClip 收缩。
+// SplatRoom 的环模式却故意画**完整足迹**（见 unified-shaders.ts 的环模式注释），于是出现
+// "看得见的环点不中 / 框在内圆里才选得中"的系统性不一致。SuperSplat 的 id pass 语义是：
+// 只按 radius > 1 丢弃，没有 alpha 阈值，投影时仍只保留正常投影器会画的高斯。
+// 这里只改**非 depth pick** 的材质 alphaClip（投影阶段传进来的 cull 值不变，所以不会凭空
+// 多出正常画面里没有的高斯）；depth pass 保持原值，避免影响取景/对焦。
+const renderPassPickerPath = path.join(pcRoot, 'framework', 'graphics', 'render-pass-picker.js');
+if (!fs.existsSync(renderPassPickerPath)) {
+    console.log('[SKIP] Patch 18: render-pass-picker.js not found');
+} else {
+    const rp = fs.readFileSync(renderPassPickerPath, 'utf8');
+    const marker18 = 'SplatRoom patch 18';
+    const anchor18 = '\t\t\t\tif (pickMI) {\n\t\t\t\t\tthis._pickMeshInstances.set(i, pickMI);';
+    if (rp.includes(marker18)) {
+        console.log('[OK] Patch 18 already applied: id pick keeps the full footprint');
+    } else if (!rp.includes(anchor18)) {
+        console.log('[FAIL] Patch 18: anchor not found - id pick alphaClip NOT relaxed');
+        process.exitCode = 1;
+    } else {
+        const replacement18 = [
+            '\t\t\t\tif (pickMI) {',
+            '\t\t\t\t\t// ' + marker18 + ': id pick 用完整足迹（无 alpha 阈值，quad 不收缩）；',
+            '\t\t\t\t\t// depth pick 仍按投影阶段的 alphaClip，避免影响取景/对焦。',
+            '\t\t\t\t\tif (!this.depth && pickMI.material?.setParameter) {',
+            '\t\t\t\t\t\tpickMI.material.setParameter("alphaClip", 1e-6);',
+            '\t\t\t\t\t\tpickMI.material.setParameter("alphaClipForward", 1e-6);',
+            '\t\t\t\t\t}',
+            '\t\t\t\t\tthis._pickMeshInstances.set(i, pickMI);'
+        ].join('\n');
+        fs.writeFileSync(renderPassPickerPath, rp.replace(anchor18, replacement18));
+        console.log('[APPLIED] Patch 18: id pick keeps the full footprint');
+    }
+}
+
+// Patch 19（**隐藏/删除的高斯不能挡路**，2026-12-15）：id pick 读取 SplatRoom 的逐点状态。
+//
+// 引擎的 pick 材质不认识 SplatRoom 的 state 贴图。SplatRoom 的「隐藏」= locked 位（+ 已删除位
+// 在 showDeleted 关闭时）只是前向/环着色里被压暗或裁掉；id pass 仍会把它们当不透明几何画进去，
+// 于是隐藏点仍然遮住后面的可见点（点前一个隐藏点，捡到隐藏 id 或直接落空），与画面不一致。
+// SuperSplat 的 pick 明确跳过 locked 的行。这里给引擎 pick 材质加一个可选的 SR_STATE_PICK 分支：
+// 顶点按 projCache 的源行号（Patch 3 的 word 8）读 SplatRoom 的状态贴图，命中 skipMask
+// 或与 pickOp 不符就丢弃。
+// 状态贴图/宽度/skipMask 由 SplatRoom 在每次 unified id pass 前写入 __SPLATROOM_PICK_STATE__；
+// 不设置时引擎行为不变。仅 WGSL（unified 只跑 WebGPU）。
+const hybridVertWgslPath = path.join(pcRoot, 'scene', 'shader-lib', 'wgsl', 'chunks', 'gsplat', 'vert', 'gsplatHybrid.js');
+if (fs.existsSync(renderPassPickerPath)) {
+    const rp19 = fs.readFileSync(renderPassPickerPath, 'utf8');
+    const marker19 = 'SplatRoom patch 19';
+    const anchor19 = [
+        '\t\t\t\t\tif (!this.depth && pickMI.material?.setParameter) {',
+        '\t\t\t\t\t\tpickMI.material.setParameter("alphaClip", 1e-6);',
+        '\t\t\t\t\t\tpickMI.material.setParameter("alphaClipForward", 1e-6);',
+        '\t\t\t\t\t}',
+        '\t\t\t\t\tthis._pickMeshInstances.set(i, pickMI);'
+    ].join('\n');
+    if (rp19.includes(marker19)) {
+        console.log('[OK] Patch 19 already applied: id pick skips hidden/deleted rows');
+    } else if (!rp19.includes(anchor19)) {
+        console.log('[FAIL] Patch 19: RenderPassPicker anchor not found - state-aware pick NOT wired');
+        process.exitCode = 1;
+    } else {
+        const replacement19 = [
+            '\t\t\t\t\tif (!this.depth && pickMI.material?.setParameter) {',
+            '\t\t\t\t\t\tpickMI.material.setParameter("alphaClip", 1e-6);',
+            '\t\t\t\t\t\tpickMI.material.setParameter("alphaClipForward", 1e-6);',
+            '\t\t\t\t\t}',
+            '\t\t\t\t\t// ' + marker19 + ': SplatRoom 的 state 贴图（隐藏/删除位）参与 id pick。',
+            '\t\t\t\t\tconst srPickState = globalThis.__SPLATROOM_PICK_STATE__;',
+            '\t\t\t\t\tif (!this.depth && srPickState?.texture && pickMI.material?.setDefine) {',
+            '\t\t\t\t\t\tconst srPickMaterial = pickMI.material;',
+            '\t\t\t\t\t\tif (!srPickMaterial.getDefine("SR_STATE_PICK")) {',
+            '\t\t\t\t\t\t\tsrPickMaterial.setDefine("SR_STATE_PICK", true);',
+            '\t\t\t\t\t\t\tsrPickMaterial.update();',
+            '\t\t\t\t\t\t}',
+            '\t\t\t\t\t\tsrPickMaterial.setParameter("srStateTex", srPickState.texture);',
+            '\t\t\t\t\t\tsrPickMaterial.setParameter("srStateW", srPickState.width);',
+            '\t\t\t\t\t\tsrPickMaterial.setParameter("srPickSkipMask", srPickState.skipMask);',
+            '\t\t\t\t\t\tsrPickMaterial.setParameter("srPickOp", srPickState.pickOp);',
+            '\t\t\t\t\t}',
+            '\t\t\t\t\tthis._pickMeshInstances.set(i, pickMI);'
+        ].join('\n');
+        fs.writeFileSync(renderPassPickerPath, rp19.replace(anchor19, replacement19));
+        console.log('[APPLIED] Patch 19: id pick skips hidden/deleted rows');
+    }
+} else {
+    console.log('[SKIP] Patch 19: render-pass-picker.js not found');
+}
+
+if (!fs.existsSync(hybridVertWgslPath)) {
+    console.log('[SKIP] Patch 19: gsplatHybrid.js WGSL not found');
+} else {
+    let hy19 = fs.readFileSync(hybridVertWgslPath, 'utf8');
+    if (hy19.includes('srPickSkipMask')) {
+        console.log('[OK] Patch 19 already applied: gsplatHybrid vertex reads SplatRoom state');
+    } else {
+        const declBefore = 'var<storage, read> sortedIndices: array<u32>;';
+        const declAfter = [
+            '#ifdef SR_STATE_PICK',
+            '\tvar srStateTex: texture_2d<f32>;',
+            '\tuniform srStateW: f32;',
+            '\tuniform srPickSkipMask: u32;',
+            '\tuniform srPickOp: u32;',
+            '#endif',
+            declBefore
+        ].join('\n');
+        const baseBefore = '\tlet base = cacheIdx * {CACHE_STRIDE}u;';
+        const baseAfter = [
+            baseBefore,
+            '\t#ifdef SR_STATE_PICK',
+            '\t\tlet srStateWidth = u32(max(uniform.srStateW, 1.0));',
+            '\t\tlet srSourceRow = projCache[base + 8u];',
+            '\t\tlet srStateValue = u32(',
+            '\t\t\ttextureLoad(',
+            '\t\t\t\tsrStateTex,',
+            '\t\t\t\tvec2i(i32(srSourceRow % srStateWidth), i32(srSourceRow / srStateWidth)),',
+            '\t\t\t\t0',
+            '\t\t\t).r * 255.0 + 0.5',
+            '\t\t) & 7u;',
+            '\t\tif ((srStateValue & uniform.srPickSkipMask) != 0u ||',
+            '\t\t\t(uniform.srPickOp == 0u && (srStateValue & 1u) != 0u) ||',
+            '\t\t\t(uniform.srPickOp == 1u && (srStateValue & 1u) == 0u)) {',
+            '\t\t\toutput.position = discardVec;',
+            '\t\t\treturn output;',
+            '\t\t}',
+            '\t#endif'
+        ].join('\n');
+        if (!hy19.includes(declBefore) || !hy19.includes(baseBefore)) {
+            console.log('[FAIL] Patch 19: gsplatHybrid.js anchors not found - state-aware pick shader NOT patched');
+            process.exitCode = 1;
+        } else {
+            hy19 = hy19.replace(declBefore, declAfter).replace(baseBefore, baseAfter);
+            fs.writeFileSync(hybridVertWgslPath, hy19);
+            console.log('[APPLIED] Patch 19: gsplatHybrid vertex reads SplatRoom state');
+        }
+    }
+}
+
 console.log('[SplatRoom] Patches complete.');

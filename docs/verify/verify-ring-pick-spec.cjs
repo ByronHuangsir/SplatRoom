@@ -207,8 +207,10 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
                 const mid = 0.5 * (aU + cU), rad = Math.hypot(0.5 * (aU - cU), bb);
                 const l1 = mid + rad, l2 = Math.max(mid - rad, 0.1);
                 const vmin = Math.min(1024, Math.min(tw, th));
-                const rA = 2 * Math.min(Math.sqrt(2 * l1), vmin);
-                const rB = 2 * Math.min(Math.sqrt(2 * l2), vmin);
+                // The engine's vertex axis is 2*min(sqrt(2λ), vmin) before the
+                // NDC→pixel 0.5; the visible/id-pass support radius is half that.
+                const rA = Math.min(Math.sqrt(2 * l1), vmin);
+                const rB = Math.min(Math.sqrt(2 * l2), vmin);
                 let dx = bb, dy = l1 - aU;
                 const dn = Math.hypot(dx, dy);
                 if (dn < 1e-12) { dx = 1; dy = 0; }   // 各向同性：特征值相等 ⇒ 方向退化（引擎同款回退）
@@ -341,7 +343,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
                     const cwx = P[3] * vx + P[7] * vy + P[11] * vz2 + P[15];
                     const cx = ((P[0] * vx + P[4] * vy + P[8] * vz2 + P[12]) / cwx * 0.5 + 0.5) * tw;
                     const cy = (1 - ((P[1] * vx + P[5] * vy + P[9] * vz2 + P[13]) / cwx * 0.5 + 0.5)) * th;
-                    const r2s2 = 2 * Math.SQRT2 * focal * sp.sig[0] / Math.max(1e-6, -vz2);
+                const r2s2 = Math.SQRT2 * focal * sp.sig[0] / Math.max(1e-6, -vz2);
                     return {
                         id: sp.id, world: [+sp.wx.toFixed(3), +sp.wy.toFixed(3), +sp.wz.toFixed(3)],
                         sigma: sp.sig.map(v => +v.toFixed(3)),
