@@ -101,7 +101,7 @@ class RightToolbar extends Container {
         this.append(new Element({ class: 'right-toolbar-separator' }));
         this.append(colorPanel);
         this.append(cropPanel);
-        this.append(surfaceRefineBtn);
+        // 表面平整工具按钮按用户要求隐藏；面板与事件实现保留，只是不挂载按钮。
         this.append(gamepadBtn);
         this.append(snapshotBtn);
         this.append(options);

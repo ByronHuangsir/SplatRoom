@@ -67,6 +67,7 @@ const state = (page) => page.evaluate(() => {
             floater: vis(fltContent),
             groundwater: vis(gwContent)
         },
+        groundwaterVisible: vis(gw),
         clipped
     };
 });
@@ -175,24 +176,28 @@ const click = (page, sel) => page.evaluate((s) => {
             sceneCollapsed.panel.h < initial.panel.h && transformCollapsed.panel.h < initial.panel.h,
             `panel height ${initial.panel.h} -> ${sceneCollapsed.panel.h} (scene collapsed) / ${transformCollapsed.panel.h} (transform collapsed)`);
 
-        // ---- 3. expand mutual exclusion across the three tall panels ----
+        // ---- 3. expand mutual exclusion across the remaining tall panels ----
+        check('the groundwater tool is hidden from the left panel',
+            initial.groundwaterVisible === false,
+            `#groundwater-panel visible: ${initial.groundwaterVisible}`);
+
         const openSeq = [];
-        for (const id of ['camera-panel', 'floater-panel', 'groundwater-panel']) {
+        for (const id of ['camera-panel', 'floater-panel']) {
             await click(page, `#${id} > .panel-header`);
             await sleep(900);
             openSeq.push({ opened: id, ...(await state(page)) });
         }
         const lastOpen = openSeq[openSeq.length - 1];
-        const tallKeys = ['camera', 'floater', 'groundwater'];
+        const tallKeys = ['camera', 'floater'];
         const allSingle = openSeq.every(s => tallKeys.filter(k => s.sections[k]).length === 1);
-        check('opening one tall panel auto-collapses the others (摄像机 / 去浮云 / 地面水域)',
+        check('opening one tall panel auto-collapses the other (摄像机 / 去浮云)',
             allSingle,
             openSeq.map(s => `after opening ${s.opened}: open=[${tallKeys.filter(k => s.sections[k]).join(',') || 'none'}]`).join('; '));
 
         check('no content is horizontally clipped inside the panel',
             initial.clipped.length === 0 && lastOpen.clipped.length === 0,
             (initial.clipped.length + lastOpen.clipped.length) === 0
-                ? 'no child sticks out of its parent content box (checked collapsed and with 地面/水域 expanded)'
+                ? 'no child sticks out of its parent content box (checked collapsed and with 去浮云 expanded)'
                 : `clipped: ${[...initial.clipped, ...lastOpen.clipped].map(o => `${o.child} in ${o.parent} +${o.overBy}px`).join(', ')}`);
 
         check('the panel never runs past the bottom of the screen',

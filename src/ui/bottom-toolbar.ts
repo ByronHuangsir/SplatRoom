@@ -324,8 +324,7 @@ class BottomToolbar extends Container {
         this.append(box);
         // this.append(crop);
         this.append(new Element({ class: 'bottom-toolbar-separator' }));
-        this.append(heal);
-        this.append(new Element({ class: 'bottom-toolbar-separator' }));
+        // 修补工具（bottom-toolbar-heal）按用户要求从底部工具栏隐藏；按钮实现保留，只是不挂载。
         this.append(move);
         this.append(rotate);
         this.append(scale);

@@ -226,6 +226,8 @@ class ScenePanel extends Container {
         this.append(cameraPanel);
         this.append(floaterPanel);
         this.append(groundwaterPanel);
+        // 地面/水域平整工具按用户要求从左侧面板隐藏（实现与事件保留，仅不显示）。
+        groundwaterPanel.hidden = true;
         this.append(new Element({
             class: 'panel-header',
             height: 4
