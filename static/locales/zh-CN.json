@@ -724,5 +724,16 @@
   "mode-toolbar.markers": "标记",
   "mode-toolbar.xray": "X 射线",
   "popup.shortcuts.toggle-selection-depth": "切换 X 射线",
-  "dialog.control-customize.shortcut.selection.toggleUseDepth": "切换 X 射线"
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "切换 X 射线",
+  "mode-toolbar.hold-for-options": "长按打开选项",
+  "mode-toolbar.markers-only": "仅标记",
+  "mode-toolbar.selection-tint": "着色选中",
+  "mode-toolbar.selection-outline": "轮廓选择",
+  "mode-toolbar.center-size": "中心大小",
+  "mode-toolbar.ring-thickness": "圆环粗细",
+  "mode-toolbar.splat-colors": "高斯颜色",
+  "mode-toolbar.centers.tooltip": "在每个高斯的中心显示一个点。按中心点选择。",
+  "mode-toolbar.rings.tooltip": "勾勒每个高斯的足迹轮廓。按足迹选择。",
+  "mode-toolbar.markers.tooltip": "显示所有高斯(选中与未选中)的中心或圆环标记。关闭后,场景按原样渲染,选中内容以着色和轮廓显示;两者都关闭时显示其标记。",
+  "mode-toolbar.xray.tooltip": "穿透所有深度进行选择。关闭后,仅选择可见表面。"
 }

@@ -724,5 +724,16 @@
   "mode-toolbar.markers": "Marker",
   "mode-toolbar.xray": "Röntgen",
   "popup.shortcuts.toggle-selection-depth": "Röntgen umschalten",
-  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Röntgen umschalten"
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Röntgen umschalten",
+  "mode-toolbar.hold-for-options": "Gedrückt halten für Optionen",
+  "mode-toolbar.markers-only": "Nur Marker",
+  "mode-toolbar.selection-tint": "Auswahl tönen",
+  "mode-toolbar.selection-outline": "Auswahl umranden",
+  "mode-toolbar.center-size": "Zentrumsgröße",
+  "mode-toolbar.ring-thickness": "Ringdicke",
+  "mode-toolbar.splat-colors": "Splat-Farben",
+  "mode-toolbar.centers.tooltip": "Ein Punkt an jedem Gaussian-Zentrum. Auswahl nach Zentrum.",
+  "mode-toolbar.rings.tooltip": "Eine Umrandung der Fläche jedes Gaussians. Auswahl nach Fläche.",
+  "mode-toolbar.markers.tooltip": "Die Zentrums- oder Ringmarker aller Gaussians anzeigen, ausgewählt und nicht ausgewählt. Aus: die Szene wird schlicht gerendert, die Auswahl zeigt sich durch Tönung und Umriss oder, wenn beide aus sind, durch ihre Marker.",
+  "mode-toolbar.xray.tooltip": "Auswahl durch alle Tiefen. Aus: nur die sichtbare Oberfläche wird ausgewählt."
 }

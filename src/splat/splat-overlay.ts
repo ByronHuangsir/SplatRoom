@@ -8,7 +8,6 @@ import {
     PRIMITIVE_TRIANGLES,
     SEMANTIC_POSITION,
     TYPE_FLOAT32,
-    Color,
     Entity,
     EventHandler,
     GSplatResource,
@@ -25,8 +24,6 @@ import { buildGpuProjection } from './gpu-projection';
 import { Splat } from './splat';
 import { ElementType, Element } from '../scene/element';
 import { vertexShader, fragmentShader } from '../shaders/splat-overlay-shader';
-
-const nullClr = new Color(0, 0, 0, 0);
 
 class SplatOverlay extends Element {
     entity: Entity;
@@ -324,7 +321,10 @@ class SplatOverlay extends Element {
         if (enabled) {
             const { material } = this;
             const splatSize = events.invoke('camera.splatSize');
-            const selectedClr = events.invoke('view.outlineSelection') ? nullClr : events.invoke('selectedClr');
+            // Selected markers always use the selected colour (SuperSplat
+            // semantics), independent of the Tint Selection / Outline Selection
+            // switches that shape the gaussian highlight.
+            const selectedClr = events.invoke('selectedClr');
             const unselectedClr = events.invoke('unselectedClr');
             const useGaussianColor = events.invoke('view.centersUseGaussianColor') ? 1.0 : 0.0;
 
@@ -333,6 +333,9 @@ class SplatOverlay extends Element {
             material.setParameter('unselectedClr', [unselectedClr.r, unselectedClr.g, unselectedClr.b, unselectedClr.a]);
             material.setParameter('useGaussianColor', useGaussianColor);
             material.setParameter('transformPalette', this.splat.transformPalette.texture);
+            // SuperSplat falls back to selected markers when Tint Selection and
+            // Outline Selection are both off while Markers is off.
+            material.setParameter('selectedOnly', this.selectionFallback ? 1 : 0);
             // 用户 2000 万点实测 ①：覆盖层必须自己判删除位（WebGPU 下没有"排序后的可见集合"
             // 可用，见 splat-overlay-shader.ts 里的注释）；这里把开关透给着色器。
             material.setParameter('overlayShowDeleted', this.splat.showDeleted ? 1 : 0);
@@ -375,8 +378,15 @@ class SplatOverlay extends Element {
             splat &&
             events.invoke('camera.splatSize') > 0 &&
             scene.camera.renderOverlays &&
-            events.invoke('camera.overlay') &&
+            (events.invoke('camera.overlay') || this.selectionFallback) &&
             events.invoke('camera.mode') === 'centers';
+    }
+
+    private get selectionFallback() {
+        const { events } = this.scene;
+        return !events.invoke('camera.overlay') &&
+            events.invoke('view.selectionColor') === false &&
+            events.invoke('view.outlineSelection') === false;
     }
 }
 

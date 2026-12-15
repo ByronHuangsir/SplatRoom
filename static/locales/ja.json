@@ -724,5 +724,16 @@
   "mode-toolbar.markers": "マーカー",
   "mode-toolbar.xray": "X線",
   "popup.shortcuts.toggle-selection-depth": "X線を切り替え",
-  "dialog.control-customize.shortcut.selection.toggleUseDepth": "X線を切り替え"
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "X線を切り替え",
+  "mode-toolbar.hold-for-options": "長押しでオプションを開く",
+  "mode-toolbar.markers-only": "マーカーのみ",
+  "mode-toolbar.selection-tint": "選択を着色",
+  "mode-toolbar.selection-outline": "選択を輪郭表示",
+  "mode-toolbar.center-size": "中心サイズ",
+  "mode-toolbar.ring-thickness": "リングの太さ",
+  "mode-toolbar.splat-colors": "スプラットの色",
+  "mode-toolbar.centers.tooltip": "各ガウシアンの中心に点を表示。中心点で選択します。",
+  "mode-toolbar.rings.tooltip": "各ガウシアンのフットプリントを輪郭で表示。フットプリントで選択します。",
+  "mode-toolbar.markers.tooltip": "選択・非選択を問わず、すべてのガウシアンの中心またはリングのマーカーを表示します。オフにするとシーンはそのまま描画され、選択は着色と輪郭で表示されます。どちらもオフの場合はマーカーで表示されます。",
+  "mode-toolbar.xray.tooltip": "すべての深度を通して選択します。オフにすると、見えている表面のみ選択します。"
 }

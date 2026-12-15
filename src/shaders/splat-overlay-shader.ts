@@ -56,6 +56,7 @@ const vertexShader = /* glsl */ `
 
     uniform float splatSize;
     uniform float useGaussianColor;                 // 0.0 = use selection colors, 1.0 = use gaussian color
+    uniform float selectedOnly;                     // 1.0 = fallback: draw selected markers only
     uniform vec4 selectedClr;
     uniform vec4 unselectedClr;
 
@@ -149,7 +150,7 @@ const vertexShader = /* glsl */ `
         // overlayShowDeleted 与 splat 材质的 showDeleted 同源：打开"显示已删除"时
         // 覆盖层也不该瞒着用户。
         bool skipDeleted = overlayShowDeleted < 0.5 && (splatState & 4u) != 0u;
-        if ((splatState & 2u) != 0u || skipDeleted) {
+        if ((splatState & 2u) != 0u || skipDeleted || (selectedOnly > 0.5 && (splatState & 1u) == 0u)) {
             // locked / deleted
             gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
             #ifndef GSPLAT_QUAD_SPRITES

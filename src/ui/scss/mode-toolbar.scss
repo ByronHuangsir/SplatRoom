@@ -176,3 +176,26 @@
         border-radius: 0px 8px 8px 0px;
     }
 }
+
+#mode-toolbar {
+    .mode-toolbar-menu {
+        top: 58px;
+        right: 0px;
+        left: auto;
+        z-index: 20;
+        min-width: 220px;
+    }
+
+    .mode-toolbar-menu .menu-row {
+        height: 34px;
+    }
+
+    .mode-toolbar-menu-slider {
+        width: 96px;
+        margin-left: 12px;
+    }
+
+    .mode-toolbar-menu-switch {
+        margin-left: 12px;
+    }
+}

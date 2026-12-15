@@ -55,6 +55,8 @@ const viewProj = new Mat4();
 const invViewProj = new Mat4();
 // M2-3：unified 钩子的选中/锁定色 scratch（缓存侧持有自己的持久副本，这些只是源）
 const _unifiedSelected4 = [0, 0, 0, 0];
+const _unifiedRingSelected4 = [0, 0, 0, 0];
+const _unifiedRingUnselected4 = [0, 0, 0, 0];
 const _unifiedLocked4 = [0, 0, 0, 0];
 // M2-3：onUpdate 的"变化类型集合"复用（每帧 clear 而不是 new Set）
 const _changedTypesScratch = new Set<ElementType>();
@@ -1081,20 +1083,30 @@ class Scene {
         //
         // 二期补上 per-splat 状态（选中/锁定/删除）：状态贴图就是元素那一张（两条通路共用），
         // 取值口径**逐条对齐** `Splat.onPreRender` 里给 per-instance 材质的那几行：
-        //   没有选中这个元素、或者开了"轮廓选区"模式 ⇒ selectedClr 传中性 (0,0,0,0)；
+        //   没有选中这个元素、或者 Tint Selection 关了 ⇒ selectedClr 传中性 (0,0,0,0)；
         //   否则用全局选中色，alpha 再乘元素自己的 selectionAlpha。
+        //   Outline Selection 现在是独立开关，不再反过来关掉 Tint。
         const selectedClr = this.events.invoke('selectedClr') as { r: number, g: number, b: number, a: number };
+        const unselectedClr = this.events.invoke('unselectedClr') as { r: number, g: number, b: number, a: number };
         const lockedClr = this.events.invoke('lockedClr') as { r: number, g: number, b: number, a: number };
         const isSelectedElement = !!s && this.events.invoke('selection') === s;
         const outlineSelection = this.events.invoke('view.outlineSelection') === true;
+        const selectionColor = this.events.invoke('view.selectionColor') !== false;
+        const cameraOverlay = this.events.invoke('camera.overlay') === true;
+        const markersOnly = cameraOverlay && this.events.invoke('view.markersOnly') === true;
+        const fallbackMarkers = !cameraOverlay && !selectionColor && !outlineSelection;
         // M2-3：复用模块级 scratch（缓存侧会拷到自己的持久副本，这里只是源）。
         const tintSelected = _unifiedSelected4;
-        if (!isSelectedElement || outlineSelection) {
+        if (!isSelectedElement || !selectionColor) {
             tintSelected[0] = 0; tintSelected[1] = 0; tintSelected[2] = 0; tintSelected[3] = 0;
         } else {
             tintSelected[0] = selectedClr.r; tintSelected[1] = selectedClr.g; tintSelected[2] = selectedClr.b;
             tintSelected[3] = selectedClr.a * (s?.selectionAlpha ?? 1);
         }
+        _unifiedRingSelected4[0] = selectedClr.r; _unifiedRingSelected4[1] = selectedClr.g;
+        _unifiedRingSelected4[2] = selectedClr.b; _unifiedRingSelected4[3] = selectedClr.a;
+        _unifiedRingUnselected4[0] = unselectedClr.r; _unifiedRingUnselected4[1] = unselectedClr.g;
+        _unifiedRingUnselected4[2] = unselectedClr.b; _unifiedRingUnselected4[3] = unselectedClr.a;
         // 二期：裁剪盒。取值口径**逐条对齐** `Splat.onPreRender` 里给 per-instance 材质的那几行
         // （同一个 `events.invoke('cropBox')`、同样的 shape 枚举与半径字段），
         // 只是这里多给一个合成矩阵：`inverse(盒世界) × inverse(视图) × inverse(投影)`
@@ -1160,22 +1172,29 @@ class Scene {
             lockedClr: _unifiedLocked4,
             showDeleted: s.showDeleted ? 1 : 0,
             // 轮廓选区开关：RT1 的两个消费者语义互斥（描边 vs 衬底），片元必须知道是哪一种。
-            // 缺这一项 = RT1 恒空 ⇒ 轮廓开着时两条高亮腿同时断（见 unified-material.ts 的说明）。
-            outlineMode: outlineSelection ? 1 : 0,
-            // 环模式 / 中心点模式（unified 侧由我们自己的着色器实现，原因见 unified-shaders.ts 里那段）：
+            // 它与 Tint Selection 独立：轮廓开着时主色仍可保留染色。
+            outlineMode: (outlineSelection && !markersOnly) ? 1 : 0,
+            // Markers Only：保留标记，隐藏高斯本体。只画中心点（中心模式）或
+            // 环带（环模式）；主线与 unified 用同一个参数名。
+            markersOnly: markersOnly ? 1 : 0,
+            ringSelectedOnly: fallbackMarkers ? 1 : 0,
+            // 环模式（unified 侧由我们自己的着色器实现，原因见 unified-shaders.ts 里那段）：
             // ⚠️ 2026-10-24（用户明确两点需求之一："透明的雾不显示环，那环模式就没有意义了"）：
             // 环必须画在**每一个**高斯上（尤其未选中的雾），不能只画"选中元素"。unified 的材质是
             // **按 layer 全局**的（srRingSize 对所有 splat 统一生效），所以条件里不能再有
             // `isSelectedElement` —— 否则"刚开环模式、还没选中任何东西"时整个场景一个环都没有。
             // 顶层模式条的 Markers 开关统一控制中心点/环叠加层；默认关闭（与
             // SuperSplat 一致），此时选区以黄色填充显示，而不是高斯边界。
-            ringSize: (this.events.invoke('camera.overlay') && this.events.invoke('camera.mode') === 'rings') ? 0.04 : 0,
-            // 中心点模式 = 「显示/隐藏 Splat」开关打开且模式是中心；点直径取 Splat 尺寸。
-            // 与主线覆盖层一致（splat-overlay.ts:315）乘 devicePixelRatio：uniform 侧的
-            // srAxis 是渲染目标（设备像素）里的屏幕半轴，centersSize 也必须用设备像素，
-            // 否则 HiDPI 屏上的点会小一半。
-            centersSize: (this.events.invoke('camera.overlay') && this.events.invoke('camera.mode') === 'centers') ?
-                ((this.events.invoke('camera.splatSize') as number) * (typeof window !== 'undefined' ? window.devicePixelRatio : 1)) : 0,
+            ringSize: ((cameraOverlay || fallbackMarkers) && this.events.invoke('camera.mode') === 'rings') ?
+                ((this.events.invoke('view.ringSize') as number) * 0.01) : 0,
+            ringSelectedClr: _unifiedRingSelected4,
+            ringUnselectedClr: _unifiedRingUnselected4,
+            ringsUseGaussianColor: this.events.invoke('view.ringsUseGaussianColor') !== false ? 1 : 0,
+            // All center markers (WebGL2 and unified WebGPU) are drawn by
+            // SplatOverlay now. The old in-shader center path collapsed every
+            // gaussian to a dot; keeping it off lets SplatOverlay draw dots
+            // over the scene instead, matching SuperSplat's Markers behavior.
+            centersSize: 0,
             crop: cropParams,
             effect: effectParams
         } : {});

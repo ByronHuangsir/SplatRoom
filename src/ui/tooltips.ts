@@ -10,6 +10,7 @@ type TooltipText = string | (() => string);
 class Tooltips extends Container {
     register: (target: Element, text: TooltipText, direction?: Direction) => void;
     unregister: (target: Element) => void;
+    hide: () => void;
     destroy: () => void;
 
     constructor(args: any = {}) {
@@ -126,6 +127,14 @@ class Tooltips extends Container {
                 target.dom.removeEventListener('pointerleave', value.leave);
                 targets.delete(target);
             }
+        };
+
+        this.hide = () => {
+            if (timer >= 0) {
+                clearTimeout(timer);
+                timer = -1;
+            }
+            style.display = 'none';
         };
 
         this.destroy = () => {

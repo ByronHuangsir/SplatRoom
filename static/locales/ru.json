@@ -724,5 +724,16 @@
   "mode-toolbar.markers": "Маркеры",
   "mode-toolbar.xray": "Рентген",
   "popup.shortcuts.toggle-selection-depth": "Переключить рентген",
-  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Переключить рентген"
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Переключить рентген",
+  "mode-toolbar.hold-for-options": "Удерживайте, чтобы открыть параметры",
+  "mode-toolbar.markers-only": "Только маркеры",
+  "mode-toolbar.selection-tint": "Тонировать выделение",
+  "mode-toolbar.selection-outline": "Обводить выделение",
+  "mode-toolbar.center-size": "Размер центров",
+  "mode-toolbar.ring-thickness": "Толщина колец",
+  "mode-toolbar.splat-colors": "Цвета сплатов",
+  "mode-toolbar.centers.tooltip": "Точка в центре каждой гауссианы. Выбор по центру.",
+  "mode-toolbar.rings.tooltip": "Контур следа каждой гауссианы. Выбор по следу.",
+  "mode-toolbar.markers.tooltip": "Показать маркеры центров или колец всех гауссиан, выбранных и невыбранных. Выключено: сцена рисуется как есть, выделение показывается тонировкой и контуром, а если оба выключены — своими маркерами.",
+  "mode-toolbar.xray.tooltip": "Выбор сквозь все глубины. Выключено: выбирается только видимая поверхность."
 }

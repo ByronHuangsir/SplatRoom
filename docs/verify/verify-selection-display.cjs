@@ -29,6 +29,7 @@ const stats = async (page) => {
     });
     const img = decodePng(Buffer.from(png));
     let sum = 0;
+    let lit = 0;
     let yellow = 0;
     const n = img.width * img.height;
     for (let i = 0; i < img.data.length; i += img.channels) {
@@ -36,12 +37,16 @@ const stats = async (page) => {
         const g = img.data[i + 1];
         const b = img.data[i + 2];
         sum += r + g + b;
+        if (Math.max(r, g, b) > 60) {
+            lit++;
+        }
         if (r > 130 && g > 130 && b < r * 0.65) {
             yellow++;
         }
     }
     return {
         meanLum: +(sum / (n * 3)).toFixed(1),
+        litPct: +((lit / n) * 100).toFixed(1),
         yellowPct: +((yellow / n) * 100).toFixed(2)
     };
 };
@@ -89,17 +94,59 @@ const stats = async (page) => {
         const tinted = await stats(page);
         const tintedState = await page.evaluate(() => ({
             outlineSelection: window.scene.events.invoke('view.outlineSelection'),
+            selectionColor: window.scene.events.invoke('view.selectionColor'),
             markers: window.scene.events.invoke('camera.overlay')
         }));
         await page.screenshot({ path: path.join(__dirname, '..', '..', '_tmp', 'selection-display-tint.png') });
 
         await page.evaluate(() => {
+            // SuperSplat exposes Tint Selection and Outline Selection
+            // independently; an outline-only view turns Tint off and Outline on.
+            window.scene.events.fire('view.setSelectionColor', false);
             window.scene.events.fire('view.setOutlineSelection', true);
             window.scene.forceRender = true;
         });
         await sleep(1800);
         const outlined = await stats(page);
+        const outlinedState = await page.evaluate(() => ({
+            outlineSelection: window.scene.events.invoke('view.outlineSelection'),
+            selectionColor: window.scene.events.invoke('view.selectionColor')
+        }));
         await page.screenshot({ path: path.join(__dirname, '..', '..', '_tmp', 'selection-display-outline.png') });
+
+        const setDisplay = async (state) => {
+            await page.evaluate((v) => {
+                const events = window.scene.events;
+                if (v.overlay !== undefined) events.fire('camera.setOverlay', v.overlay);
+                if (v.mode !== undefined) events.fire('camera.setMode', v.mode);
+                if (v.tint !== undefined) events.fire('view.setSelectionColor', v.tint);
+                if (v.outline !== undefined) events.fire('view.setOutlineSelection', v.outline);
+                if (v.markersOnly !== undefined) events.fire('view.setMarkersOnly', v.markersOnly);
+                if (v.all !== undefined) events.fire(v.all ? 'select.all' : 'select.none');
+                window.scene.forceRender = true;
+            }, state);
+            await sleep(1600);
+            return stats(page);
+        };
+
+        // Both Tint Selection and Outline Selection off while Markers is off:
+        // SuperSplat falls back to the selected marker dots. The gaussians stay.
+        const fallback = await setDisplay({ overlay: false, mode: 'centers', tint: false, outline: false, markersOnly: false, all: true });
+        const fallbackState = await page.evaluate(() => ({
+            markers: window.scene.events.invoke('camera.overlay'),
+            tint: window.scene.events.invoke('view.selectionColor'),
+            outline: window.scene.events.invoke('view.outlineSelection')
+        }));
+        // Same fallback in Rings mode: selected ring markers stay visible while
+        // the gaussians themselves keep rendering.
+        const ringsFallback = await setDisplay({ overlay: false, mode: 'rings', tint: false, outline: false, markersOnly: false, all: true });
+
+        // Markers on shows the gaussians plus markers; Markers Only hides the
+        // gaussians while keeping the markers.
+        const centersMarkers = await setDisplay({ overlay: true, mode: 'centers', tint: false, outline: false, markersOnly: false, all: false });
+        const centersMarkersOnly = await setDisplay({ markersOnly: true });
+        const ringsMarkers = await setDisplay({ overlay: true, mode: 'rings', markersOnly: false, all: false });
+        const ringsMarkersOnly = await setDisplay({ markersOnly: true });
 
         const checks = [
             {
@@ -114,13 +161,39 @@ const stats = async (page) => {
             },
             {
                 name: 'selection is a filled yellow highlight by default',
-                pass: tintedState.outlineSelection === false && tintedState.markers === false && tinted.yellowPct > 5,
+                pass: tintedState.outlineSelection === false && tintedState.selectionColor === true &&
+                    tintedState.markers === false && tinted.yellowPct > 5,
                 detail: `yellow=${tinted.yellowPct}%, mean=${tinted.meanLum}`
             },
             {
-                name: 'enabling outline switches to a silhouette instead of the fill',
-                pass: outlined.yellowPct < tinted.yellowPct * 0.5,
-                detail: `filled=${tinted.yellowPct}% -> outline=${outlined.yellowPct}%`
+                name: 'Tint off + Outline on shows the silhouette instead of the fill',
+                pass: outlinedState.outlineSelection === true && outlinedState.selectionColor === false &&
+                    outlined.yellowPct < tinted.yellowPct * 0.5,
+                detail: `filled=${tinted.yellowPct}% -> outline-only=${outlined.yellowPct}%`
+            },
+            {
+                name: 'Tint and Outline off with Markers off falls back to selected markers',
+                pass: fallbackState.markers === false && fallbackState.tint === false && fallbackState.outline === false &&
+                    fallback.yellowPct > 0.1 && fallback.yellowPct < tinted.yellowPct * 0.5,
+                detail: `markers-off fallback yellow=${fallback.yellowPct}% (filled=${tinted.yellowPct}%)`
+            },
+            {
+                name: 'The selected-marker fallback also works in Rings mode',
+                pass: ringsFallback.yellowPct > 0.1,
+                detail: `rings fallback yellow=${ringsFallback.yellowPct}%`
+            },
+            {
+                name: 'Markers on keeps gaussians visible; Markers Only hides them',
+                pass: centersMarkers.litPct > centersMarkersOnly.litPct * 2,
+                detail: `centers lit ${centersMarkers.litPct}% -> markers-only ${centersMarkersOnly.litPct}%`
+            },
+            {
+                name: 'Rings mode Markers Only keeps only the rings',
+                // Dense overlapping rings still light a lot of pixels on WebGL2,
+                // so use the overall luminance drop rather than a lit-pixel ratio.
+                pass: ringsMarkers.meanLum > ringsMarkersOnly.meanLum * 1.25,
+                detail: `rings mean ${ringsMarkers.meanLum} -> markers-only ${ringsMarkersOnly.meanLum} ` +
+                    `(lit ${ringsMarkers.litPct}% -> ${ringsMarkersOnly.litPct}%)`
             },
             {
                 name: 'no console/page errors',
@@ -128,7 +201,11 @@ const stats = async (page) => {
                 detail: errors.slice(0, 3).join(' | ')
             }
         ];
-        console.log(JSON.stringify({ defaults, tinted, outlined, checks, failed: checks.filter(c => !c.pass).length, errors }, null, 2));
+        console.log(JSON.stringify({
+            defaults, tinted, outlined,
+            fallback, fallbackState, ringsFallback, centersMarkers, centersMarkersOnly, ringsMarkers, ringsMarkersOnly,
+            checks, failed: checks.filter(c => !c.pass).length, errors
+        }, null, 2));
         if (checks.some(c => !c.pass)) process.exitCode = 1;
     } catch (e) {
         console.log(JSON.stringify({ fatal: String(e).slice(0, 600), errors }, null, 2));

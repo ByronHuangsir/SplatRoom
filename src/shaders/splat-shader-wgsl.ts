@@ -421,6 +421,11 @@ uniform viewport_size: vec4f;
 
 uniform outlineMode: i32;
 uniform ringSize: f32;
+uniform markersOnly: f32;
+uniform ringSelectedOnly: f32;
+uniform ringsUseGaussianColor: f32;
+uniform ringSelectedClr: vec4f;
+uniform ringUnselectedClr: vec4f;
 uniform highlights: f32;
 uniform shadows: f32;
 uniform contrast: f32;
@@ -718,28 +723,40 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
         // overall effect opacity (intro fade in / outro fade out)
         alpha = alpha * uniform.uEffectFade;
 
-        if (texCoord_flags.w == 0.0 && uniform.ringSize > 0.0) {
+        let selected: bool = texCoord_flags.z != 0.0 && texCoord_flags.w == 0.0;
+        var ringBand: f32 = 0.0;
+        if (texCoord_flags.w == 0.0 && uniform.ringSize > 0.0 && (uniform.ringSelectedOnly < 0.5 || selected)) {
             // 环模式 = 高斯填充 + 边界环带（supersplat 的 rings 口径）。
             // 内部保持填充不变；环带（A ∈ [1-band, 1]）覆盖填充（半透明，
             // 不是 0.75 那种实线）。带宽下限仍用屏幕导数换算成约 1.2px，避免细小
             // 高斯的环退化成亚像素而闪烁。
             // ⚠️ 2026-10-24 用户明确：环模式的意义就是看清雾的边界，雾的环必须显示
             //（固定 0.6，不随 opacity 淡出）。拾取语义 = "核心 ∪ 环线"（见编辑器）。
-            let ringBand: f32 = max(uniform.ringSize, ringBandPx);
+            ringBand = max(uniform.ringSize, ringBandPx);
             if (A >= 1.0 - ringBand) {
                 alpha = 0.6;   // 环带固定亮度：雾也要显示环
+                if (selected) {
+                    graded = uniform.ringSelectedClr.xyz;
+                } else if (uniform.ringsUseGaussianColor < 0.5) {
+                    graded = uniform.ringUnselectedClr.xyz;
+                }
             }
         }
 
-        let selected: bool = texCoord_flags.z != 0.0 && texCoord_flags.w == 0.0;
+        if (uniform.markersOnly > 0.5) {
+            if (!(texCoord_flags.w == 0.0 && uniform.ringSize > 0.0 && A >= 1.0 - ringBand)) {
+                alpha = 0.0;
+            }
+        }
+        let selectionOutput: bool = selected && uniform.markersOnly <= 0.5;
 
         // RT0 = scene colour, RT1 = selection overlay (consumed by the outline and
         // underlay passes; the engine declares no colour1 for a single-output shader,
         // so assigning it here is what makes the two-attachment pass valid).
         if (uniform.outlineMode != 0) {
             output.color = vec4f(graded * alpha, alpha);
-            output.color1 = vec4f(0.0, 0.0, 0.0, select(0.0, norm, selected));
-        } else if (selected) {
+            output.color1 = vec4f(0.0, 0.0, 0.0, select(0.0, norm, selectionOutput));
+        } else if (selectionOutput) {
             output.color = vec4f(graded * alpha * 0.8, alpha);
             output.color1 = vec4f(graded * alpha * 0.2, alpha);
         } else {

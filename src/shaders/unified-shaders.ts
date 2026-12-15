@@ -443,6 +443,8 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
         cornerClipped = cornerUV;
     }
     // ===== 中心点模式（「显示/隐藏 Splat」开关 + Splat 模式 = 中心）=====
+    // 2026-12-15: SplatOverlay 现在在 unified 通路也可用（scene.ts 把 centersSize
+    // 传 0），所以中心点由覆盖层绘制、高斯本体保留；这里的分支保留作历史实现。
     // 由来（2026-10-02 实测）：unified 通路没有 per-instance 实例（entity.gsplat.instance 为 null，
     // onPreRender 里直接 "skipped: instance=false"），于是主线那条独立的中心点覆盖层
     // （splat-overlay.ts，要 instance.sorter / resource 的几张数据纹理）在这里**挂不上**：
@@ -830,7 +832,9 @@ uniform srPickMode: f32;
 // RT1（选区覆盖）的两个消费者语义互斥 —— 描边（outline.ts）要"选中点的高斯 alpha"，
 // 衬底（underlay.ts）要"选中点被扣下的那 20% 颜色"。所以片元必须知道当前是哪一种。
 uniform srOutlineMode: f32;
-// ===== 环模式 / 中心点模式（「Splat 模式」与「显示/隐藏 Splat」两个开关的 **unified 实现**）=====
+    // ===== 环模式 / 中心点模式（「Splat 模式」与「显示/隐藏 Splat」两个开关的 **unified 实现**）=====
+    // 2026-12-15: 中心点现在由 SplatOverlay 绘制（centersSize=0），下面的 srCenters
+    // 分支保持休眠；环模式仍由这里实现。
 // 为什么必须在这里做（2026-10-02 实测）：unified 通路**没有 per-instance 实例**
 // （entity.gsplat.instance 为 null），于是主线那两套实现全都挂不上：
 //   · 环：splat.ts:1873-1880 把 ringSize 设在 per-instance 材质上 ⇒ 那个材质在 unified 里根本不存在；
@@ -841,6 +845,11 @@ uniform srOutlineMode: f32;
 // ⚠️ 本文件是模板字符串：注释里**绝不能出现反引号**（本轮又踩了一次，npm run check 的 audit 能拦住）。
 uniform srRingSize: f32;
 uniform srCentersSize: f32;
+uniform srMarkersOnly: f32;
+uniform srRingSelectedOnly: f32;
+uniform srRingSelectedClr: vec4f;
+uniform srRingUnselectedClr: vec4f;
+uniform srRingsUseGaussianColor: f32;
 
 // 与引擎 normExp 等价（自己定义，避免与自动带入的 chunk 重名）
 fn srNormExp(x: half) -> half {
@@ -1170,15 +1179,26 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
             c = mix(c, vec3f(1.0, 0.25, 0.25), 0.6);
             a = a * 0.4;
         }
+        let srSelectedBit: bool = (srState & 1u) != 0u;
         // ===== 环模式：高斯填充 + 边界环带（supersplat 的 rings 口径）=====
         // 内部（A < 1-带宽）保持高斯填充不变；环带（A ∈ [1-带宽, 1]）覆盖填充。
         // 关键：line 946 的 alphaClip 丢弃已为环模式让路（见那里），否则 A→1 处高斯自身
         // alpha≈0 会把环带外沿整段剪掉 —— 那是"环太细/不清楚"的根因。
         // ⚠️ 2026-10-24 用户明确：环模式的意义就是看清"视觉上不明显的雾"，所以雾的环
         // 必须显示（固定 0.6，不随 opacity 淡出）。拾取语义改为"核心 ∪ 环线"（见编辑器）。
-        if (uniform.srRingSize > 0.0) {
+        if (uniform.srRingSize > 0.0 && (uniform.srRingSelectedOnly < 0.5 || srSelectedBit)) {
             if (A >= half(1.0) - half(srRingUV)) {
                 a = 0.6;   // 环带固定亮度：雾也要显示环（环模式的意义就是看清雾的边界）
+                if (srSelectedBit) {
+                    c = uniform.srRingSelectedClr.xyz;
+                } else if (uniform.srRingsUseGaussianColor < 0.5) {
+                    c = uniform.srRingUnselectedClr.xyz;
+                }
+            }
+        }
+        if (uniform.srMarkersOnly > 0.5) {
+            if (!(uniform.srRingSize > 0.0 && A >= half(1.0) - half(srRingUV))) {
+                a = 0.0;
             }
         }
         #if defined(GSPLAT_STOCHASTIC) && !defined(DITHER_NONE)
@@ -1198,17 +1218,15 @@ fn fragmentMain(input: FragmentInput) -> FragmentOutput {
         #endif
         output.color = vec4f(c * a, a);
         // ===== RT1：选区覆盖（描边 / 衬底后处理的输入）=====
-        // 语义与主线片元**逐字对齐**（splat-shader.ts:695-708、splat-shader-wgsl.ts:723-737）：
-        //   轮廓开 ⇒ RT0 保持原色、RT1 = 选中点的高斯 alpha（描边后处理据此膨胀出轮廓）；
+        // 语义与主线片元逐字对齐：
+        //   轮廓开 ⇒ RT1 = 选中点的高斯 alpha（描边后处理据此膨胀出轮廓）；
         //   轮廓关 ⇒ 选中点 RT0 降到 80%，被扣下的 20% 写进 RT1，由衬底加法合成回去。
-        // 为什么这一段以前是恒写 0（"一期先写零，选区着色属于二期"）会致命：
-        // 调用方在轮廓开着时**故意**把 srSelectedClr 传中性 0（scene.ts:950-951），
-        // 于是 RT1 空 ⇒ 描边无源、染色又被清零 ⇒ 框选后画面零反馈（用户报障的根因）。
+        // Tint Selection 现在是独立开关，轮廓开着时 srSelectedClr 仍可非中性。
         // ⚠️ WGSL 没有三元运算符：必须用 select(f, t, cond)。
-        let srSelectedBit: bool = (srState & 1u) != 0u;
+        let srSelectionOutput: bool = srSelectedBit && uniform.srMarkersOnly <= 0.5;
         if (uniform.srOutlineMode > 0.5) {
-            output.color1 = vec4f(0.0, 0.0, 0.0, select(0.0, f32(srNormExp(A)), srSelectedBit));
-        } else if (srSelectedBit) {
+            output.color1 = vec4f(0.0, 0.0, 0.0, select(0.0, f32(srNormExp(A)), srSelectionOutput));
+        } else if (srSelectionOutput) {
             output.color = vec4f(c * a * 0.8, a);
             output.color1 = vec4f(c * a * 0.2, a);
         } else {

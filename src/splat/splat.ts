@@ -59,6 +59,8 @@ const ONE4 = [1, 1, 1, 1];
 const _selClr4 = [0, 0, 0, 0];
 const _clr4 = [0, 0, 0, 0];
 const _clr4b = [0, 0, 0, 0];
+const _ringSelClr4 = [0, 0, 0, 0];
+const _ringUnselClr4 = [0, 0, 0, 0];
 
 // P0-2（2026-09-20，用户 2000 万点实测 ⑥）：排序派发/相机闸门的节流参数。
 //
@@ -2161,6 +2163,11 @@ class Splat extends Element {
         const events = this.scene.events;
         const selected = this.scene.camera.renderOverlays && events.invoke('selection') === this;
         const cameraMode = events.invoke('camera.mode');
+        const cameraOverlay = events.invoke('camera.overlay') === true;
+        const outlineSelection = events.invoke('view.outlineSelection') === true;
+        const selectionColor = events.invoke('view.selectionColor') !== false;
+        const markersOnly = cameraOverlay && events.invoke('view.markersOnly') === true;
+        const fallbackMarkers = !cameraOverlay && !selectionColor && !outlineSelection;
 
         // WebGPU: the splat material reads its camera matrices from material
         // parameters (see splat-shader-wgsl.ts) because the engine's view uniform
@@ -2178,11 +2185,15 @@ class Splat extends Element {
         // 只是往 material.parameters 上挂值（纯赋值），绘制前引擎每帧都会把已有值
         // 重新推进 scope —— 所以"值没变就不写"语义完全等价，走缓存逐项比较。
         const pc = this._matParamCache;
-        pc.setScalar(material, 'outlineMode', events.invoke('view.outlineSelection') ? 1 : 0);
+        pc.setScalar(material, 'outlineMode', (outlineSelection && !markersOnly) ? 1 : 0);
+        pc.setScalar(material, 'markersOnly', markersOnly ? 1 : 0);
+        pc.setScalar(material, 'ringSelectedOnly', fallbackMarkers ? 1 : 0);
         // 环模式：**每一个**高斯都画环（含未选中的雾），见 scene.ts unified 侧同款修复的说明。
         // 不再要求 selected（否则"刚开环模式、还没选中"时一个环都没有）；Markers 开关
         // （camera.overlay）由顶层模式条统一控制，默认关闭（SuperSplat 同款）。
-        pc.setScalar(material, 'ringSize', (cameraMode === 'rings' && events.invoke('camera.overlay')) ? 0.04 : 0);
+        pc.setScalar(material, 'ringSize', (cameraMode === 'rings' && (cameraOverlay || fallbackMarkers)) ?
+            ((events.invoke('view.ringSize') as number) * 0.01) : 0);
+        pc.setScalar(material, 'ringsUseGaussianColor', events.invoke('view.ringsUseGaussianColor') !== false ? 1 : 0);
 
         // configure colors
         const selectedClr = events.invoke('selectedClr');
@@ -2191,12 +2202,16 @@ class Splat extends Element {
 
         if (!selected) {
             pc.setArray(material, 'selectedClr', ZERO4);
-        } else if (events.invoke('view.outlineSelection')) {
+        } else if (!selectionColor) {
             pc.setArray(material, 'selectedClr', ZERO4);
         } else {
             _selClr4[0] = selectedClr.r; _selClr4[1] = selectedClr.g; _selClr4[2] = selectedClr.b; _selClr4[3] = selectedClr.a * this.selectionAlpha;
             pc.setArray(material, 'selectedClr', _selClr4);
         }
+        _ringSelClr4[0] = selectedClr.r; _ringSelClr4[1] = selectedClr.g; _ringSelClr4[2] = selectedClr.b; _ringSelClr4[3] = selectedClr.a;
+        _ringUnselClr4[0] = unselectedClr.r; _ringUnselClr4[1] = unselectedClr.g; _ringUnselClr4[2] = unselectedClr.b; _ringUnselClr4[3] = unselectedClr.a;
+        pc.setArray(material, 'ringSelectedClr', _ringSelClr4);
+        pc.setArray(material, 'ringUnselectedClr', _ringUnselClr4);
         _clr4[0] = unselectedClr.r; _clr4[1] = unselectedClr.g; _clr4[2] = unselectedClr.b; _clr4[3] = unselectedClr.a;
         pc.setArray(material, 'unselectedClr', _clr4);
         _clr4b[0] = lockedClr.r; _clr4b[1] = lockedClr.g; _clr4b[2] = lockedClr.b; _clr4b[3] = lockedClr.a;

@@ -724,5 +724,16 @@
   "mode-toolbar.markers": "Marcadores",
   "mode-toolbar.xray": "Raio-X",
   "popup.shortcuts.toggle-selection-depth": "Alternar Raio-X",
-  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Alternar Raio-X"
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Alternar Raio-X",
+  "mode-toolbar.hold-for-options": "Pressione e segure para abrir as opções",
+  "mode-toolbar.markers-only": "Apenas marcadores",
+  "mode-toolbar.selection-tint": "Tingir seleção",
+  "mode-toolbar.selection-outline": "Contornar seleção",
+  "mode-toolbar.center-size": "Tamanho do centro",
+  "mode-toolbar.ring-thickness": "Espessura do anel",
+  "mode-toolbar.splat-colors": "Cores dos splats",
+  "mode-toolbar.centers.tooltip": "Um ponto no centro de cada gaussiana. Seleciona pelo centro.",
+  "mode-toolbar.rings.tooltip": "Um contorno da pegada de cada gaussiana. Seleciona pela pegada.",
+  "mode-toolbar.markers.tooltip": "Mostrar os marcadores de centro ou anel de todas as gaussianas, selecionadas ou não. Desligado, a cena é renderizada sem adornos e a seleção aparece pela tinta e pelo contorno, ou pelos marcadores quando ambos estão desligados.",
+  "mode-toolbar.xray.tooltip": "Seleciona através de todas as profundidades. Desligado, apenas a superfície visível é selecionada."
 }

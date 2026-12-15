@@ -73,11 +73,11 @@ export type UnifiedMaterialParams = {
      * 「轮廓选区」开关（= `events.invoke('view.outlineSelection')`）。
      *
      * 为什么必须显式喂进来：RT1（选区覆盖）的两个消费者语义是**互斥**的，与 per-instance
-     * 片元逐字对齐（`splat-shader.ts:695-708` / `splat-shader-wgsl.ts:723-737`）：
-     *   开着 ⇒ RT0 不染色（调用方把 `selectedClr` 传中性），RT1 写**选中点的高斯 alpha**
-     *           —— 描边后处理（`src/scene/outline.ts`）据此膨胀出轮廓；
+     * 片元逐字对齐（`splat-shader.ts` / `splat-shader-wgsl.ts`）：
+     *   开着 ⇒ RT1 写**选中点的高斯 alpha** —— 描边后处理（`src/scene/outline.ts`）据此膨胀轮廓；
      *   关着 ⇒ 选中点 RT0 降到 80%，剩下 20% 写 RT1 —— 衬底（`src/scene/underlay.ts`）
      *           加法合成回去。
+     * Tint Selection 现在是独立开关：轮廓开着时 `selectedClr` 仍可非中性，由主着色器染色。
      * 缺了它，这条通路只能二选一写死；**实测 3.23.65 之前是恒写 0**
      * （`unified-shaders.ts` 的 `output.color1 = vec4f(0,0,0,0)`）⇒ 开着轮廓时
      * 两条高亮腿同时断 = 框选后画面零反馈（用户报障的根因）。
@@ -85,7 +85,20 @@ export type UnifiedMaterialParams = {
     outlineMode?: number;
     /** 环模式的环宽（0 = 关）。取值与主线 `splat.ts:1880` 一致（0.04）。 */
     ringSize?: number;
-    /** 中心点模式的点直径（像素，0 = 关）。对应「显示/隐藏 Splat」开关。 */
+    /** Markers Only：隐藏高斯本体，只保留标记。 */
+    markersOnly?: number;
+    /** 仅显示选中高斯的环标记（Tint/Outline/Markers 都关时的 SuperSplat 回退）。 */
+    ringSelectedOnly?: number;
+    /** 环标记用色（selected / unselected），与 Splat Colors 开关配合。 */
+    ringSelectedClr?: number[];
+    ringUnselectedClr?: number[];
+    /** 1 = 未选中环使用高斯本体颜色；0 = 使用 ringUnselectedClr。 */
+    ringsUseGaussianColor?: number;
+    /**
+     * 中心点直径（像素，0 = 关）。历史：unified 曾在主着色器里就地画中心点；
+     * 2026-12-15 起中心点统一由 SplatOverlay 绘制（这样中心点不会把高斯本体压没），
+     * 这里保持 0。
+     */
     centersSize?: number;
     /**
      * 拾取模式：0 = 正常出图，1 = **id 拾取**（片元把 splat 行号写成颜色，供
@@ -561,6 +574,11 @@ export function ensureUnifiedMaterial(scene: any, params: UnifiedMaterialParams 
         pc.setScalar(material, 'srOutlineMode', params.outlineMode ?? 0);
         pc.setScalar(material, 'srRingSize', params.ringSize ?? 0);
         pc.setScalar(material, 'srCentersSize', params.centersSize ?? 0);
+        pc.setScalar(material, 'srMarkersOnly', params.markersOnly ?? 0);
+        pc.setScalar(material, 'srRingSelectedOnly', params.ringSelectedOnly ?? 0);
+        pc.setArray(material, 'srRingSelectedClr', params.ringSelectedClr ?? ZERO4_UNIFIED);
+        pc.setArray(material, 'srRingUnselectedClr', params.ringUnselectedClr ?? ZERO4_UNIFIED);
+        pc.setScalar(material, 'srRingsUseGaussianColor', params.ringsUseGaussianColor ?? 1);
         pc.setScalar(material, 'srShowDeleted', typeof params.showDeleted === 'number' ? params.showDeleted : 0);
         // 拾取模式：调用方没给就**沿用上一次设的值** —— 否则每帧的钩子会把
         // picker 刚刚设好的 id 模式冲回 0，而 picker 的那一遍绘制就出成正常的画了。

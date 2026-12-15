@@ -148,18 +148,13 @@ const settle = async (page) => {
             // the overlay a bad order texture used to fail its pipeline and black out the
             // whole viewport (docs/V3-WebGPU-现状.md 6.13).
             //
-            // ⚠️ 2026-10-09：unified（WebGPU）通路下**中心点是引擎那条主着色器自己画的**
-            // （scene.ts 把 centersSize 喂给 unified 材质），于是切到 centers 模式后画面本来就
-            // 只剩 2px 的点 ⇒ lit 天然远低于高斯视图（实测 99.6% → 6.7%），这与 overlay 无关：
-            // 把 overlay 整体 detach 掉、只留 centers 模式实测 lit = 34.7%（overlay 在时 35%，
-            // 全屏口径）——两者一致 ⇒ "变黑"不是 overlay 造成的。
-            // 所以"至少还有一半亮"只适用于 WebGL2 主线；在 unified 上本判据退化为它真正要防的
-            // 那件事：**overlay 不得把整屏搞黑**。
+            // 2026-12-15：unified 的中心点也改由 SplatOverlay 画了（场景里不再把
+            // centersSize 喂给 unified 材质），高斯本体正常保留，所以两个后端都可以
+            // 用"切到 centers 模式后模型至少还有一半亮"这个判据。
             {
                 name: 'centers mode keeps the model rendered',
-                pass: backend === 'webgpu' ? centers.litPct > 5 : centers.litPct > splats.litPct * 0.5,
-                detail: `lit ${splats.litPct}% -> ${centers.litPct}%, mean ${splats.meanLum} -> ${centers.meanLum}` +
-                    (backend === 'webgpu' ? ' (unified: 中心点由主着色器绘制，lit 天然偏低)' : '')
+                pass: centers.litPct > splats.litPct * 0.5,
+                detail: `lit ${splats.litPct}% -> ${centers.litPct}%, mean ${splats.meanLum} -> ${centers.meanLum}`
             },
             { name: 'centers overlay draws points', pass: after.orderReady === true && after.enabled === true && changed > 200, detail: `orderReady=${after.orderReady} drawCount=${after.drawCount} changedPx=${changed} (${changedPct}%)` }
         ];

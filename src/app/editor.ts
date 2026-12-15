@@ -424,6 +424,7 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
 
     [
         'camera.mode', 'camera.overlay', 'camera.splatSize', 'view.outlineSelection',
+        'view.selectionColor', 'view.markersOnly', 'view.ringSize', 'view.ringsUseGaussianColor',
         'view.centersUseGaussianColor', 'view.bands', 'camera.bound', 'camera.boundDimensions', 'camera.showPoses',
         'camera.showInfo', 'selection.changed', 'tool.coordSpace', 'cropBox.changed'
     ].forEach((eventName) => {
@@ -3057,6 +3058,29 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         setOutlineSelection(value);
     });
 
+    // tint selection (SuperSplat's Tint Selection). Independent from the
+    // outline pass: turning it off leaves selected gaussians untinted while an
+    // enabled outline can still draw the selection silhouette.
+    let selectionColor = true;
+    events.function('view.selectionColor', () => selectionColor);
+    events.on('view.setSelectionColor', (value: boolean) => {
+        if (selectionColor !== value) {
+            selectionColor = value;
+            events.fire('view.selectionColor', selectionColor);
+        }
+    });
+
+    // markers only hides the gaussians themselves while the marker overlay is
+    // shown (markers off keeps the normal gaussian rendering).
+    let markersOnly = false;
+    events.function('view.markersOnly', () => markersOnly);
+    events.on('view.setMarkersOnly', (value: boolean) => {
+        if (markersOnly !== value) {
+            markersOnly = value;
+            events.fire('view.markersOnly', markersOnly);
+        }
+    });
+
     // view spherical harmonic bands
 
     let viewBands = scene.config.show.shBands;
@@ -3082,6 +3106,26 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
     events.on('view.setCentersUseGaussianColor', (value: boolean) => {
         centersUseGaussianColor = value;
         events.fire('view.centersUseGaussianColor', value);
+    });
+
+    // ring marker options (SuperSplat's Rings flyout).
+    let ringSize = 4;
+    events.function('view.ringSize', () => ringSize);
+    events.on('view.setRingSize', (value: number) => {
+        const next = Math.max(1, Math.min(50, value));
+        if (ringSize !== next) {
+            ringSize = next;
+            events.fire('view.ringSize', ringSize);
+        }
+    });
+
+    let ringsUseGaussianColor = true;
+    events.function('view.ringsUseGaussianColor', () => ringsUseGaussianColor);
+    events.on('view.setRingsUseGaussianColor', (value: boolean) => {
+        if (ringsUseGaussianColor !== value) {
+            ringsUseGaussianColor = value;
+            events.fire('view.ringsUseGaussianColor', ringsUseGaussianColor);
+        }
     });
 
     events.function('camera.getPose', () => {
@@ -3181,6 +3225,10 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
             shBands: events.invoke('view.bands'),
             centersSize: events.invoke('camera.splatSize'),
             outlineSelection: events.invoke('view.outlineSelection'),
+            selectionColor: events.invoke('view.selectionColor'),
+            markersOnly: events.invoke('view.markersOnly'),
+            ringSize: events.invoke('view.ringSize'),
+            ringsUseGaussianColor: events.invoke('view.ringsUseGaussianColor'),
             showGrid: events.invoke('grid.visible'),
             gridPlane: events.invoke('grid.plane'),
             showBound: events.invoke('camera.bound'),
@@ -3200,6 +3248,10 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         events.fire('view.setBands', docView.shBands);
         events.fire('camera.setSplatSize', docView.centersSize);
         events.fire('view.setOutlineSelection', docView.outlineSelection);
+        events.fire('view.setSelectionColor', docView.selectionColor ?? true);
+        events.fire('view.setMarkersOnly', docView.markersOnly ?? false);
+        events.fire('view.setRingSize', docView.ringSize ?? 4);
+        events.fire('view.setRingsUseGaussianColor', docView.ringsUseGaussianColor ?? true);
         events.fire('grid.setVisible', docView.showGrid);
         events.fire('grid.setPlane', docView.gridPlane ?? 'xz');
         events.fire('camera.setBound', docView.showBound);

@@ -724,5 +724,16 @@
   "mode-toolbar.markers": "Markers",
   "mode-toolbar.xray": "X-Ray",
   "popup.shortcuts.toggle-selection-depth": "Toggle X-Ray",
-  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Toggle X-Ray"
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Toggle X-Ray",
+  "mode-toolbar.hold-for-options": "Hold to open options",
+  "mode-toolbar.markers-only": "Markers Only",
+  "mode-toolbar.selection-tint": "Tint Selection",
+  "mode-toolbar.selection-outline": "Outline Selection",
+  "mode-toolbar.center-size": "Center Size",
+  "mode-toolbar.ring-thickness": "Ring Thickness",
+  "mode-toolbar.splat-colors": "Splat Colors",
+  "mode-toolbar.centers.tooltip": "A dot at every gaussian center. Selects by center point.",
+  "mode-toolbar.rings.tooltip": "An outline of every gaussian's footprint. Selects by footprint.",
+  "mode-toolbar.markers.tooltip": "Show the center or ring markers of every gaussian, selected and unselected. Off, the scene renders plain and the selection shows as its tint and outline, or as its markers when both are off.",
+  "mode-toolbar.xray.tooltip": "Select through all depths. Off, only the visible surface is selected."
 }

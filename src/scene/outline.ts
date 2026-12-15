@@ -30,8 +30,11 @@ class Outline extends Element {
         const { camera, events } = this.scene;
 
         this.postRenderHandler = (layer: Layer, transparent: boolean) => {
-            // only apply when outline mode is enabled
-            if (!this.enabled || !events.invoke('view.outlineSelection')) {
+            // only apply when outline mode is enabled and Markers Only is not
+            // hiding the gaussians.
+            if (!this.enabled ||
+                !events.invoke('view.outlineSelection') ||
+                (events.invoke('camera.overlay') && events.invoke('view.markersOnly'))) {
                 return;
             }
 

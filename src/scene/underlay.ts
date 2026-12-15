@@ -33,8 +33,12 @@ class Underlay extends Element {
         const { camera, events } = this.scene;
 
         camera.camera.on('preRenderLayer', (layer: Layer, transparent: boolean) => {
-            // underlay is used when outline mode is disabled
-            if (!this.enabled || events.invoke('view.outlineSelection')) {
+            // underlay is part of the Tint Selection path: only when tint is on,
+            // outline is off, and markers-only is not hiding the gaussians.
+            if (!this.enabled ||
+                events.invoke('view.outlineSelection') ||
+                !events.invoke('view.selectionColor') ||
+                (events.invoke('camera.overlay') && events.invoke('view.markersOnly'))) {
                 return;
             }
 

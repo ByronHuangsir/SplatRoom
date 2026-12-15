@@ -724,5 +724,16 @@
   "mode-toolbar.markers": "Marcadores",
   "mode-toolbar.xray": "Rayos X",
   "popup.shortcuts.toggle-selection-depth": "Alternar Rayos X",
-  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Alternar Rayos X"
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Alternar Rayos X",
+  "mode-toolbar.hold-for-options": "Mantén pulsado para abrir las opciones",
+  "mode-toolbar.markers-only": "Solo marcadores",
+  "mode-toolbar.selection-tint": "Teñir selección",
+  "mode-toolbar.selection-outline": "Contornear selección",
+  "mode-toolbar.center-size": "Tamaño de centro",
+  "mode-toolbar.ring-thickness": "Grosor de anillo",
+  "mode-toolbar.splat-colors": "Colores de splat",
+  "mode-toolbar.centers.tooltip": "Un punto en el centro de cada gaussiana. Selecciona por centro.",
+  "mode-toolbar.rings.tooltip": "Un contorno de la huella de cada gaussiana. Selecciona por huella.",
+  "mode-toolbar.markers.tooltip": "Mostrar los marcadores de centro o anillo de todas las gaussianas, seleccionadas o no. Desactivado, la escena se muestra sin adornos y la selección aparece con su tinte y su contorno, o con sus marcadores si ambos están desactivados.",
+  "mode-toolbar.xray.tooltip": "Selecciona a través de todas las profundidades. Desactivado, solo se selecciona la superficie visible."
 }

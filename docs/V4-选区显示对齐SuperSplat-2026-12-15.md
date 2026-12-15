@@ -1,57 +1,113 @@
-# V4 选区显示对齐 SuperSplat（2026-12-15）
+# V4 选区显示与模式条菜单对齐 SuperSplat（2026-12-15）
 
-> 目标：SuperSplat 默认选中区域是**整个高斯被选色填充高亮**（默认黄色），而不是只显示选区
-> 的整体轮廓/高斯边界。SplatRoom 现在也以这个显示为默认。
+> 目标：显示模式（Markers / Markers Only / Tint Selection / Outline Selection / Splat Colors
+> / marker size）和选择逻辑（Centers / Rings / X-Ray）都与 SuperSplat 一致，同时保留
+> SplatRoom 自己的三轴选区边界控制。
 
-## 1. SuperSplat 的默认值
+## 1. SuperSplat 的显示语义
 
-对照 SuperSplat 当前实现与文档：
+SuperSplat 当前默认值（实现与 Color and Appearance 文档）：
 
-| 开关 | SuperSplat 默认 | 效果 |
+| 开关 | 默认 | 效果 |
 |---|---|---|
-| Markers | 关（Off） | 默认不画中心点/环 |
-| Tint Selection | 开（On） | 选中的高斯用 selected color 填充（默认黄色） |
-| Outline Selection | 关（Off） | 默认不画选区轮廓 |
+| Markers | 关 | 默认不画中心点/环 |
+| Markers Only | 关 | 开 Markers 时 gaussians 仍可见 |
+| Tint Selection | 开 | 选中 gaussians 用 selected color 填充（默认黄色） |
+| Outline Selection | 关 | 默认不画选区轮廓 |
+| Centers / Splat Colors | 关 | 未选中中心点用 unselected color |
+| Rings / Splat Colors | 开 | 未选中环用 gaussian 自己的颜色 |
+| Center Size | 2 | 中心点直径（像素） |
+| Ring Thickness | 4 | 环宽 |
 
-另外，SuperSplat 当前 `setViewMode` 只切换 Centers/Rings，**不会自动打开 Markers**：
-Markers、X-Ray 和中心/环模式是各自独立的开关。Markers 关闭时，选区靠 Tint Selection 的
-黄色填充来显示。
+- Tint Selection 和 Outline Selection **互相独立**，可以同时开启，也可以都关闭。
+- 两者都关闭、Markers 也关闭时，选区回退为显示**选中的标记**。
+- 选中的标记始终使用 selected color；Splat Colors 只决定未选中标记用高斯本色还是
+  unselected color。
+- 切换 Centers/Rings 不会自动修改 Markers 或 X-Ray。
 
-## 2. SplatRoom 改动
+### 模式条长按菜单
 
-- `view.outlineSelection` 默认值由 `true` 改为 `false`：
-  - `src/app/editor.ts`：`let outlineSelection = false`；
-  - `src/core/preferences.ts`：descriptor 的 `getDefault` 返回 `false`。
-- 选中显示现在走主着色器的 `selectedClr` 混合路径：未开启轮廓时，选中的高斯整片被
-  `selectedClr`（默认黄色）填充；开启轮廓时才使用原来的 silhouette 描边后处理。
-- 移除模式切换自动打开 Markers 的行为：
-  - `editor.ts` 的 `setCameraMode` 不再 fire `camera.setOverlay(true)`；
-  - `mode-toolbar.ts` 点击 Centers/Rings 只切换 `camera.setMode`。
-- Markers 开关仍独立控制中心点/环叠加层，默认关闭。要查看每个高斯的中心点或环时手动打开
-  Markers；默认不显示它们。
-- 这次保持 SplatRoom 现有的单个“轮廓选择”开关：关闭 = 黄色填充，打开 = 轮廓描边。
-  SuperSplat 把 Tint Selection 和 Outline Selection 做成两个独立开关；当前默认行为已对齐，
-  但两者同时开启的独立组合 SplatRoom 尚未提供。
-- X-Ray、Center/Ring 的选择逻辑和 SplatRoom 三轴选区边界控制均未改变。
+- 长按 **Centers**：Center Size、Splat Colors。
+- 长按 **Rings**：Ring Thickness、Splat Colors。
+- 长按 **Markers**：Markers Only、Tint Selection、Outline Selection。
+- 短按保持原来的动作（切模式 / 开关 Markers）。
+- Tooltip 现在包含控件说明和 “长按打开选项” 提示。
 
-> 注意：偏好是持久化的。如果此前手动打开过“轮廓选择”，本次升级后仍会保留该值；在设置里
-> 关掉“轮廓选择”或执行偏好重置后即可看到默认的黄色填充。
+## 2. SplatRoom 实现
+
+### 2.1 UI
+
+- `src/ui/mode-toolbar.ts` 实现长按（400ms）flyout；短按仍是原来行为。
+- 新增状态与偏好：
+  - `view.selectionColor`（默认 true）
+  - `view.markersOnly`（默认 false）
+  - `view.ringSize`（默认 4，范围 1–50）
+  - `view.ringsUseGaussianColor`（默认 true）
+  - 原有 `view.outlineSelection` 默认 false、`view.centersUseGaussianColor` 默认 false、
+    `camera.splatSize` 默认 2 保持不变。
+- Markers 长按菜单中的 “轮廓选择” 在中文里沿用 SplatRoom 既有说法，英文仍为
+  “Outline Selection”（其余语言取自 SuperSplat 翻译）。
+- 原有 Settings 面板里的“轮廓选择”仍保留并与模式条菜单同步。
+
+### 2.2 渲染
+
+- **中心点覆盖层统一**：中心点始终由 `SplatOverlay` 绘制（WebGL2 与 unified WebGPU 都一样），
+  `centersSize` 在 unified 材质里保持 0。这样 Markers 打开时是“gaussian + 中心点”，
+  Markers Only 打开时才隐藏 gaussian。
+  - 顺带修复了 V4 之前 `verify-centers-overlay` 在 WebGPU 上的既知失败（unified 之前把每个
+    gaussian 压成中心点，画面只剩 3% 亮点）。
+- **Tint / Outline 解耦**：主着色器只由 Tint Selection 决定是否乘 `selectedClr`；轮廓后处理只由
+  Outline Selection 决定；两者可同时开启。衬底后处理只在 Tint 开、Outline 关、且非 Markers Only
+  时运行。
+- **Markers Only**：主轴/多后端片元都加同一个 `markersOnly` 开关：中心模式把高斯填充 alpha
+  清零（让中心点覆盖层显示），环模式只保留环带；同时禁用轮廓/衬底后处理。主线 GLSL/WGSL
+  与 unified 三条片元路径都实现了。
+- **Markers 回退**：Tint、Outline、Markers 都关时：
+  - 中心模式：`SplatOverlay` 打开并只画选中的中心点（`selectedOnly`）。
+  - 环模式：环带着色只在选中 gaussian 上输出（`ringSelectedOnly`），gaussians 照常显示。
+- **环标记**：
+  - 环宽用 `view.ringSize * 0.01`，默认 4 等于原来的 0.04，保持旧默认观感。
+  - 选中环使用 selected color；未选中环在 Splat Colors 开时用高斯颜色，关闭时用
+    unselected color。主线/unified 两套片元都接入。
+- **选择逻辑与边界控制**：Centers/Rings/X-Ray 和 SplatRoom 三轴范围滑块完全沿用上一轮实现，
+  此次没有改动。
 
 ## 3. 验证
 
-新增 `docs/verify/verify-selection-display.cjs`（`npm run verify:selection-display`）：
-在全新 profile 中检查默认值，然后导入 `test-model`、`select.all`，统计画布中心区域黄色像素：
+新增 `docs/verify/verify-mode-flyouts.cjs`（`npm run verify:mode-flyouts`）：
+- 长按 Markers/Centers/Rings 打开各自 flyout，短按不会误开；
+- flyout 位于模式条下方并右对齐；菜单项显示本地化名称；
+- Markers 菜单的三项开关独立生效并保持菜单打开；中心/环菜单同样可操作；
+- 初始默认值为 Markers 关、Tint 开、Outline 关、Marker Only 关、Center Size 2、
+  Splat Colors（Centers）关、Ring Thickness 4、Splat Colors（Rings）开。
+- **10/10**（WebGPU）。
 
-| 检查 | WebGPU | WebGL2 |
-|---|---|---|
-| 默认 Outline Selection 关 | 通过 | 通过 |
-| 默认 Markers 关 / mode=centers | 通过 | 通过 |
-| 默认选区为填充黄色（`yellowPct > 5%`） | **67.33%** | **68.08%** |
-| 打开轮廓后改为描边而非填充 | 67.33% → 11.19% | 68.08% → 10.66% |
-| 无 console/page error | 通过 | 通过 |
+`docs/verify/verify-selection-display.cjs`（`npm run verify:selection-display`）：
 
-- `verify-mode-toolbar`（WebGPU/WebGL2 均 **20/20**）：点击 Rings/Centers 不改变 Markers 或
-  X-Ray；Markers 点击由关变开、再变关；中心/环/X-Ray 的选择计数和边界控制结果保持之前的值。
-- `verify-selection-overlay`：继续显式关闭轮廓后测衬底/染色路径；`verify-gs-view` 因为要检查
-  黄色环像素，显式打开 Markers 叠加层。
+| 检查 | WebGPU | WebGL2 | WebGPU `?unified=0` |
+|---|---|---|---|
+| 默认 Outline 关 / Markers 关 | 通过 | 通过 | 通过 |
+| 默认选区为黄色填充 | 67.33% | 68.08% | 68.07% |
+| Tint 关 + Outline 开（仅轮廓） | 11.19% | 10.66% | 10.66% |
+| Tint、Outline、Markers 都关时回退为选中标记 | 2.89% | 2.89% | 2.89% |
+| Rings 回退选中环标记 | 15.33% | 26.07% | 21.31% |
+| Markers 开：gaussians 仍可见 / Markers Only 隐藏 | lit 74.2% → 5.4% | 74.6% → 5.4% | 74.6% → 5.4% |
+| Rings Markers Only（仅环） | mean 88.7 → 41.1 | 92.3 → 58.6 | 91 → 51.5 |
+| 无 console/page error | 通过 | 通过 | 通过 |
+
+- **9/9**（上述三个后端配置）。
+- `verify-mode-toolbar`：WebGPU/WebGL2 均 **20/20**，选择计数与三轴边界控制保持上一轮结果。
+- `verify-centers-overlay`：WebGPU/WebGL2 均 **5/5**（之前的 WebGPU 已知失败已消失）。
+- `verify-selection-overlay`：WebGPU/WebGL2 均 **3/3**。
+- `verify-rings-pick`、`verify-ring-pick-spec`、`verify-model-renders` 全部 failed 0。
 - `npm run check` / `npx rollup -c` 通过。
+
+## 4. 说明
+
+- 如果浏览器仍保留上一版保存的偏好（例如手动打开过“轮廓选择”），偏好会继续生效；在模式条
+  长按 Markers 里关掉，或在设置里关闭即可。新导入模型仍默认 Markers 关、Tint 开、Outline 关。
+- SplatRoom 的环宽内部单位与 SuperSplat 的像素级 Ring Thickness 并非逐像素同一标尺；这里用
+  `value * 0.01` 映射，默认 4 对应旧版 0.04，保持默认观感一致。
+- 选区逻辑（Centers/Rings/X-Ray）与 SplatRoom 选区边界滑块是两条独立层次：
+  前者决定基础命中集合，后者在此基础上继续收窄；footprint 模式只能收窄、不能加回主手势之外
+  的高斯。

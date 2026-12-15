@@ -724,5 +724,16 @@
   "mode-toolbar.markers": "Marqueurs",
   "mode-toolbar.xray": "Rayons X",
   "popup.shortcuts.toggle-selection-depth": "Basculer les rayons X",
-  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Basculer les rayons X"
+  "dialog.control-customize.shortcut.selection.toggleUseDepth": "Basculer les rayons X",
+  "mode-toolbar.hold-for-options": "Maintenez appuyé pour ouvrir les options",
+  "mode-toolbar.markers-only": "Marqueurs seuls",
+  "mode-toolbar.selection-tint": "Teinter la sélection",
+  "mode-toolbar.selection-outline": "Contour de la sélection",
+  "mode-toolbar.center-size": "Taille des centres",
+  "mode-toolbar.ring-thickness": "Épaisseur des anneaux",
+  "mode-toolbar.splat-colors": "Couleurs des splats",
+  "mode-toolbar.centers.tooltip": "Un point au centre de chaque gaussienne. Sélectionne par centre.",
+  "mode-toolbar.rings.tooltip": "Un contour de l'empreinte de chaque gaussienne. Sélectionne par empreinte.",
+  "mode-toolbar.markers.tooltip": "Afficher les marqueurs de centre ou d'anneau de toutes les gaussiennes, sélectionnées ou non. Désactivé, la scène s'affiche telle quelle et la sélection apparaît par sa teinte et son contour, ou par ses marqueurs si les deux sont désactivés.",
+  "mode-toolbar.xray.tooltip": "Sélectionne à travers toutes les profondeurs. Désactivé, seule la surface visible est sélectionnée."
 }

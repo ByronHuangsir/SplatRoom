@@ -395,6 +395,11 @@ varying mediump float vDeleted;
 
 uniform bool outlineMode;
 uniform float ringSize;
+uniform float markersOnly;
+uniform float ringSelectedOnly;
+uniform float ringsUseGaussianColor;
+uniform vec4 ringSelectedClr;
+uniform vec4 ringUnselectedClr;
 uniform float highlights;
 uniform float shadows;
 uniform float contrast;
@@ -685,26 +690,41 @@ void main(void) {
             alpha *= uEffectFade;
         #endif
 
-        if (texCoord_flags.w == 0.0 && ringSize > 0.0) {
+        bool selected = texCoord_flags.z != 0.0 && texCoord_flags.w == 0.0;
+        float ringBand = 0.0;
+        if (texCoord_flags.w == 0.0 && ringSize > 0.0 && (ringSelectedOnly < 0.5 || selected)) {
             // 环模式 = 高斯填充 + 边界环带（supersplat 的 rings 口径）。
             // 内部保持填充不变；环带（A ∈ [1-band, 1]）覆盖填充（半透明，
             // 不是 0.75 那种实线）。带宽下限仍用 fwidth(A) 换算成约 1.2px，避免细小
             // 高斯的环退化成亚像素而闪烁。
             // ⚠️ 2026-10-24 用户明确：雾的环必须显示（环模式意义），固定 0.6 不淡出。
             // 拾取语义 = "核心 ∪ 环线"（见编辑器）。
-            float ringBand = max(ringSize, fwidth(A) * 1.2);
+            ringBand = max(ringSize, fwidth(A) * 1.2);
             if (A >= 1.0 - ringBand) {
                 alpha = 0.6;   // 环带固定亮度：雾也要显示环
+                // 选中的环标记始终用选中色；未选中环按 Splat Colors 决定用
+                // 高斯颜色（默认）还是未选中色。
+                if (selected) {
+                    finalColor = ringSelectedClr.rgb;
+                } else if (ringsUseGaussianColor < 0.5) {
+                    finalColor = ringUnselectedClr.rgb;
+                }
             }
         }
 
-        bool selected = texCoord_flags.z != 0.0 && texCoord_flags.w == 0.0;
+        // Markers Only 只保留环带（环模式）或交给中心点覆盖层；高斯本体 alpha 清零。
+        if (markersOnly > 0.5) {
+            if (!(texCoord_flags.w == 0.0 && ringSize > 0.0 && A >= 1.0 - ringBand)) {
+                alpha = 0.0;
+            }
+        }
+        bool selectionOutput = selected && markersOnly <= 0.5;
 
         if (outlineMode) {
             pcFragColor0 = vec4(finalColor * alpha, alpha);
-            pcFragColor1 = vec4(0.0, 0.0, 0.0, selected ? norm : 0.0);
+            pcFragColor1 = vec4(0.0, 0.0, 0.0, selectionOutput ? norm : 0.0);
         } else {
-            if (selected) {
+            if (selectionOutput) {
                 pcFragColor0 = vec4(finalColor * alpha * 0.8, alpha);
                 pcFragColor1 = vec4(finalColor * alpha * 0.2, alpha);
             } else {
