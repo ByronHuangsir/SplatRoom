@@ -56,7 +56,6 @@ class ModeToolbar extends Container {
             ],
             (mode) => {
                 events.fire('camera.setMode', mode);
-                events.fire('camera.setOverlay', true);
             },
             true
         );

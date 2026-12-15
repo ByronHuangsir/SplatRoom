@@ -209,16 +209,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             ui.initial.mode === 'centers' && ui.initial.useDepth === false && ui.initial.overlay === false &&
             ui.initial.centersActive === true && ui.initial.markersActive === false && ui.initial.xrayActive === true,
             JSON.stringify(ui.initial));
-        check('clicking Rings changes mode without touching X-Ray (independent switch)',
+        check('clicking Rings changes mode without touching Markers or X-Ray',
             ui.afterRings.mode === 'rings' && ui.afterRings.useDepth === false && ui.afterRings.ringsActive === true &&
-            ui.afterRings.overlay === true && ui.afterRings.xrayActive === true,
+            ui.afterRings.overlay === false && ui.afterRings.markersActive === false && ui.afterRings.xrayActive === true,
             JSON.stringify(ui.afterRings));
-        check('clicking Centers leaves X-Ray independent as well',
+        check('clicking Centers leaves Markers and X-Ray independent as well',
             ui.afterCenters.mode === 'centers' && ui.afterCenters.useDepth === false && ui.afterCenters.centersActive === true &&
-            ui.afterCenters.xrayActive === true,
+            ui.afterCenters.overlay === false && ui.afterCenters.markersActive === false && ui.afterCenters.xrayActive === true,
             JSON.stringify(ui.afterCenters));
         check('Markers toggles camera.overlay and its active state',
-            ui.afterCenters.overlay === true && ui.afterMarkers.overlay === false && ui.afterMarkers.markersActive === false,
+            ui.afterCenters.overlay === false && ui.afterMarkers.overlay === true && ui.afterMarkers.markersActive === true,
             JSON.stringify(ui.afterMarkers));
         check('X-Ray click toggles selection.useDepth and its active state',
             ui.afterXrayOff.useDepth === true && ui.afterXrayOff.xrayActive === false &&

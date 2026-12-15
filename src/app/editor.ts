@@ -2875,9 +2875,8 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         if (mode !== activeMode) {
             activeMode = mode;
             events.fire('camera.mode', activeMode);
-            // SuperSplat turns Markers on when an edit mode is chosen. X-Ray is
-            // an independent switch and does not follow the edit mode.
-            events.fire('camera.setOverlay', true);
+            // Markers and X-Ray are independent switches in SuperSplat; mode
+            // changes only switch what the selection tools hit.
         }
     };
 
@@ -3036,10 +3035,12 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
 
     // outline selection
 
-    // 默认开启：选中高亮是"选择可见"的前提。此前默认 false 会导致
-    // 框选/球刷在数据层生效（状态栏计数正确）但画面上毫无反馈，
-    // 用户感知为"选择工具无法选中"。
-    let outlineSelection = true;
+    // SuperSplat's defaults: Tint Selection on, Outline Selection off. With
+    // outline off the main splat shaders tint selected gaussians with
+    // selectedClr (yellow by default), so the selection reads as a filled
+    // highlight instead of a silhouette. The existing toggle still switches
+    // to the outline pass when explicitly turned on.
+    let outlineSelection = false;
 
     const setOutlineSelection = (value: boolean) => {
         if (value !== outlineSelection) {

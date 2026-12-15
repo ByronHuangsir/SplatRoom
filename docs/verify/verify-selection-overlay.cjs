@@ -71,8 +71,8 @@ const settle = async (page) => {
         const backend = await page.evaluate(() => (window.scene.graphicsDevice.isWebGPU ? 'webgpu' : 'webgl2'));
 
         // select all: with the outline pass off the underlay adds RT1's 20% tint on top of RT0
-        // 2026-10-02：**必须显式把轮廓关掉再测衬底**。以前这里依赖"出厂默认 outlineSelection=false"，
-        // 而 3.23.65 把默认改成 true 后，这一段测的就变成描边路径了（语义完全不同）。
+        // 2026-12-15：默认重新对齐 SuperSplat（outlineSelection=false / Tint Selection 在），
+        // 这里仍显式关闭，保证无论用户存了什么偏好都测的是"衬底/染色"路径。
         await page.evaluate(async () => {
             window.scene.events.fire('select.none');
             window.scene.events.fire('view.setOutlineSelection', false);

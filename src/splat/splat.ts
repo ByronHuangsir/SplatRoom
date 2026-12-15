@@ -2181,7 +2181,7 @@ class Splat extends Element {
         pc.setScalar(material, 'outlineMode', events.invoke('view.outlineSelection') ? 1 : 0);
         // 环模式：**每一个**高斯都画环（含未选中的雾），见 scene.ts unified 侧同款修复的说明。
         // 不再要求 selected（否则"刚开环模式、还没选中"时一个环都没有）；Markers 开关
-        // （camera.overlay）现在由顶层模式条统一控制，切模式时自动打开。
+        // （camera.overlay）由顶层模式条统一控制，默认关闭（SuperSplat 同款）。
         pc.setScalar(material, 'ringSize', (cameraMode === 'rings' && events.invoke('camera.overlay')) ? 0.04 : 0);
 
         // configure colors

@@ -110,6 +110,9 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
             await sleep2(4000);
             scene.events.fire('camera.setMode', 'rings');
             scene.events.fire('selection.setUseDepth', true);
+            // This probe measures yellow ring pixels, so explicitly show the
+            // marker overlay (Markers is off by default, as in SuperSplat).
+            scene.events.fire('camera.setOverlay', true);
             await sleep2(3000);
             console.error('[pev] rings on, rect-select begin');
 

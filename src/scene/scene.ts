@@ -1167,8 +1167,8 @@ class Scene {
             // 环必须画在**每一个**高斯上（尤其未选中的雾），不能只画"选中元素"。unified 的材质是
             // **按 layer 全局**的（srRingSize 对所有 splat 统一生效），所以条件里不能再有
             // `isSelectedElement` —— 否则"刚开环模式、还没选中任何东西"时整个场景一个环都没有。
-            // 顶层模式条的 Markers 开关统一控制中心点/环叠加层（切模式时自动打开 Markers，
-            // 所以选环模式仍会看到边界；用户主动关掉 Markers 才隐藏）。
+            // 顶层模式条的 Markers 开关统一控制中心点/环叠加层；默认关闭（与
+            // SuperSplat 一致），此时选区以黄色填充显示，而不是高斯边界。
             ringSize: (this.events.invoke('camera.overlay') && this.events.invoke('camera.mode') === 'rings') ? 0.04 : 0,
             // 中心点模式 = 「显示/隐藏 Splat」开关打开且模式是中心；点直径取 Splat 尺寸。
             // 与主线覆盖层一致（splat-overlay.ts:315）乘 devicePixelRatio：uniform 侧的

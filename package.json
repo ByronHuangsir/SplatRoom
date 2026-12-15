@@ -35,6 +35,7 @@
         "verify:render": "node docs/verify/verify-model-renders.cjs http://localhost:3100/",
         "verify:engine-octree": "node docs/verify/verify-engine-octree.cjs http://localhost:3100/?gpu=webgpu",
         "verify:mode-toolbar": "node docs/verify/verify-mode-toolbar.cjs http://localhost:3100/?gpu=webgpu",
+        "verify:selection-display": "node docs/verify/verify-selection-display.cjs http://localhost:3100/?gpu=webgpu",
         "verify:overlay": "node docs/verify/verify-overlay-missing-order-texture.cjs http://localhost:3100/",
         "verify:motion-removed": "node docs/verify/verify-motion-render-removed.cjs http://localhost:3100/",
         "verify:crop-export": "node docs/verify/verify-crop-export-state.cjs http://localhost:3100/",
