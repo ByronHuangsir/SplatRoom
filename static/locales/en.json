@@ -735,5 +735,7 @@
   "mode-toolbar.centers.tooltip": "A dot at every gaussian center. Selects by center point.",
   "mode-toolbar.rings.tooltip": "An outline of every gaussian's footprint. Selects by footprint.",
   "mode-toolbar.markers.tooltip": "Show the center or ring markers of every gaussian, selected and unselected. Off, the scene renders plain and the selection shows as its tint and outline, or as its markers when both are off.",
-  "mode-toolbar.xray.tooltip": "Select through all depths. Off, only the visible surface is selected."
+  "mode-toolbar.xray.tooltip": "Select through all depths. Off, only the visible surface is selected.",
+  "tooltip.view-quick-controls.clean-view": "Clean View (Fullscreen)",
+  "tooltip.view-quick-controls.exit-clean-view": "Exit Clean View"
 }

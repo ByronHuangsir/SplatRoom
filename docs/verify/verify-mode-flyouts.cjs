@@ -69,6 +69,19 @@ const panelState = async (page, panelId) => page.evaluate((panelId) => {
         await page.waitForFunction('!!window.scene', { timeout: 120000, polling: 500 });
         await sleep(1600);
 
+        const carets = await page.evaluate(() => {
+            const ids = ['mode-toolbar-centers', 'mode-toolbar-rings', 'mode-toolbar-markers', 'mode-toolbar-xray'];
+            return Object.fromEntries(ids.map((id) => {
+                const el = document.getElementById(id);
+                const after = el ? getComputedStyle(el, '::after') : null;
+                return [id, after ? {
+                    content: after.content,
+                    borderTopWidth: after.borderTopWidth,
+                    position: after.position
+                } : null];
+            }));
+        });
+
         await hold(page, '#mode-toolbar-markers');
         const markersMenu = await panelState(page, 'mode-toolbar-markers-menu');
         const markersBefore = await page.evaluate(() => ({
@@ -127,6 +140,13 @@ const panelState = async (page, panelId) => page.evaluate((panelId) => {
         }));
 
         const checks = [
+            {
+                name: 'Controls with hold menus carry the small bottom-right caret',
+                pass: ['mode-toolbar-centers', 'mode-toolbar-rings', 'mode-toolbar-markers'].every((id) =>
+                    carets[id] && carets[id].content !== 'none' && carets[id].borderTopWidth === '4px' && carets[id].position === 'absolute') &&
+                    carets['mode-toolbar-xray']?.content === 'none',
+                detail: JSON.stringify(carets)
+            },
             {
                 name: 'holding Markers opens its flyout below the strip',
                 pass: markersMenu.hidden === false && markersMenu.top >= markersMenu.toolbarBottom &&

@@ -735,5 +735,7 @@
   "mode-toolbar.centers.tooltip": "各ガウシアンの中心に点を表示。中心点で選択します。",
   "mode-toolbar.rings.tooltip": "各ガウシアンのフットプリントを輪郭で表示。フットプリントで選択します。",
   "mode-toolbar.markers.tooltip": "選択・非選択を問わず、すべてのガウシアンの中心またはリングのマーカーを表示します。オフにするとシーンはそのまま描画され、選択は着色と輪郭で表示されます。どちらもオフの場合はマーカーで表示されます。",
-  "mode-toolbar.xray.tooltip": "すべての深度を通して選択します。オフにすると、見えている表面のみ選択します。"
+  "mode-toolbar.xray.tooltip": "すべての深度を通して選択します。オフにすると、見えている表面のみ選択します。",
+  "tooltip.view-quick-controls.clean-view": "クリーンビュー（全画面）",
+  "tooltip.view-quick-controls.exit-clean-view": "クリーンビューを終了"
 }

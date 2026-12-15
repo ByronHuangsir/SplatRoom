@@ -735,5 +735,7 @@
   "mode-toolbar.centers.tooltip": "각 가우시안 중심에 점을 표시합니다. 중심점 기준으로 선택합니다.",
   "mode-toolbar.rings.tooltip": "각 가우시안의 풋프린트 외곽선을 표시합니다. 풋프린트 기준으로 선택합니다.",
   "mode-toolbar.markers.tooltip": "선택 여부와 관계없이 모든 가우시안의 중심 또는 링 마커를 표시합니다. 끄면 장면이 그대로 렌더링되고 선택은 색조와 윤곽선으로, 둘 다 꺼져 있으면 마커로 표시됩니다.",
-  "mode-toolbar.xray.tooltip": "모든 깊이를 통과하여 선택합니다. 끄면 보이는 표면만 선택합니다."
+  "mode-toolbar.xray.tooltip": "모든 깊이를 통과하여 선택합니다. 끄면 보이는 표면만 선택합니다.",
+  "tooltip.view-quick-controls.clean-view": "클린 뷰(전체 화면)",
+  "tooltip.view-quick-controls.exit-clean-view": "클린 뷰 종료"
 }

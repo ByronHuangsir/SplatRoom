@@ -1,6 +1,7 @@
 import { BooleanInput, Container, Label, SliderInput } from '@playcanvas/pcui';
 
 import { i18n } from './localization';
+import { Tooltips } from './tooltips';
 import { Events } from '../core/events';
 
 /**
@@ -25,9 +26,12 @@ import { Events } from '../core/events';
  * 文案：视野角与开关沿用设置面板已有的键；「显示 / 边界 / 网格」三个短标签是
  * `panel.settings.show` / `panel.settings.short-bounding-box` / `panel.settings.short-grid`
  * （9 个语言包都补齐了——各语言「显示」前缀的位置不同，所以不能靠裁字符串生成）。
+ *
+ * 右侧另有一个「清屏（全屏）」按钮：隐藏所有工具栏和面板，只保留这一个恢复按钮；
+ * 再点一次或退出浏览器全屏即恢复。按钮和面板右侧边缘对齐，不随语言宽度错位。
  */
 class ViewQuickControls extends Container {
-    constructor(events: Events, args = {}) {
+    constructor(events: Events, tooltips: Tooltips, args = {}) {
         args = {
             ...args,
             id: 'view-quick-controls'
@@ -133,6 +137,97 @@ class ViewQuickControls extends Container {
                 boundToggle.value = visible;
             }
         });
+
+        // ---- 清屏（全屏）按钮 ----
+
+        const cleanViewBtn = new Container({ class: 'vqc-clean-view-btn' });
+        cleanViewBtn.dom.innerHTML = `
+            <svg class="vqc-clean-icon-enter" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+            <svg class="vqc-clean-icon-exit" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
+        `;
+        cleanViewBtn.dom.setAttribute('role', 'button');
+        cleanViewBtn.dom.setAttribute('tabindex', '0');
+        cleanViewBtn.dom.setAttribute('aria-pressed', 'false');
+        this.append(cleanViewBtn);
+
+        // ViewQuickControls is constructed before #canvas-container is attached
+        // to the document, so resolve the element lazily when it is used.
+        const getCanvasContainer = () => document.getElementById('canvas-container') as HTMLElement | null;
+        let cleanView = false;
+        let cleanFullscreen = false;
+
+        const cleanViewLabel = () => i18n.t(cleanView ?
+            'tooltip.view-quick-controls.exit-clean-view' :
+            'tooltip.view-quick-controls.clean-view');
+
+        const refreshCleanViewLabel = () => {
+            const label = cleanViewLabel();
+            cleanViewBtn.dom.setAttribute('aria-label', label);
+            cleanViewBtn.dom.setAttribute('title', label);
+        };
+
+        const handleFullscreenChange = () => {
+            if (!cleanView) {
+                return;
+            }
+            const canvasContainerEl = getCanvasContainer();
+            if (document.fullscreenElement === canvasContainerEl) {
+                cleanFullscreen = true;
+            } else if (cleanFullscreen && !document.fullscreenElement) {
+                // User left browser fullscreen (usually Esc): restore the UI too.
+                cleanFullscreen = false;
+                setCleanView(false);
+            }
+        };
+
+        const setCleanView = (active: boolean) => {
+            if (cleanView === active) {
+                return;
+            }
+            cleanView = active;
+            const canvasContainerEl = getCanvasContainer();
+            canvasContainerEl?.classList.toggle('clean-view', active);
+            document.getElementById('editor-container')?.classList.toggle('clean-view', active);
+            cleanViewBtn.class[active ? 'add' : 'remove']('active');
+            cleanViewBtn.dom.setAttribute('aria-pressed', active ? 'true' : 'false');
+            refreshCleanViewLabel();
+
+            if (active) {
+                tooltips?.hide();
+                if (canvasContainerEl?.requestFullscreen && !document.fullscreenElement) {
+                    canvasContainerEl.requestFullscreen().then(() => {
+                        if (cleanView) {
+                            cleanFullscreen = true;
+                        }
+                    }).catch(() => {
+                        // Fullscreen can be refused (iframe / browser policy). UI hiding still works.
+                    });
+                }
+            } else {
+                cleanFullscreen = false;
+                if (document.fullscreenElement === canvasContainerEl) {
+                    document.exitFullscreen().catch(() => {
+                        // Already leaving fullscreen.
+                    });
+                }
+            }
+        };
+
+        cleanViewBtn.dom.addEventListener('click', () => setCleanView(!cleanView));
+        cleanViewBtn.dom.addEventListener('keydown', (e: KeyboardEvent) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setCleanView(!cleanView);
+            }
+        });
+        document.addEventListener('fullscreenchange', handleFullscreenChange);
+        this.on('destroy', () => {
+            document.removeEventListener('fullscreenchange', handleFullscreenChange);
+            getCanvasContainer()?.classList.remove('clean-view');
+            document.getElementById('editor-container')?.classList.remove('clean-view');
+        });
+        tooltips?.register(cleanViewBtn, cleanViewLabel, 'bottom');
+        i18n.onChange(refreshCleanViewLabel, cleanViewBtn);
 
         // ---- 贴菜单栏右侧（宽度随语言/折叠变化 ⇒ 测量 + 跟随）----
         // 注意：构造时菜单栏可能还没进 DOM（实测过：那会儿挂 ResizeObserver 挂了个 null，

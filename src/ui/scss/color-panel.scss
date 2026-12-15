@@ -35,6 +35,17 @@
         background-color: $bcg-dark;
         border-radius: 4px;
         margin: 1px 4px;
+        cursor: pointer;
+    }
+
+    .color-panel-category-arrow {
+        width: 12px;
+        margin-right: 4px;
+        flex: 0 0 auto;
+        font-size: 10px;
+        color: $text-secondary;
+        text-align: center;
+        user-select: none;
     }
 
     .color-panel-category-content {
@@ -129,9 +140,11 @@
     }
 
     .color-grade-toggle {
-        width: 40px;
-        height: 22px;
-        border-radius: 11px;
+        // Keep the custom switch on the same scale as PCUI's standard 30×16
+        // boolean toggle; the old 40×22 pill looked oversized next to it.
+        width: 30px;
+        height: 16px;
+        border-radius: 8px;
         background-color: $bcg-light;
         position: relative;
         cursor: pointer;
@@ -146,8 +159,8 @@
             position: absolute;
             top: 2px;
             left: 2px;
-            width: 18px;
-            height: 18px;
+            width: 12px;
+            height: 12px;
             border-radius: 50%;
             background-color: #ffffff;
             transition: transform 0.2s ease;
@@ -159,7 +172,7 @@
         }
 
         &.on .color-grade-toggle-knob {
-            transform: translateX(18px);
+            transform: translateX(14px);
         }
     }
 

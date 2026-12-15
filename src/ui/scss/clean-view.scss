@@ -1,0 +1,40 @@
+@use 'colors.scss' as *;
+
+// 清屏模式：隐藏 #canvas-container 下除画布、轨迹覆盖层和恢复按钮容器外的全部 UI。
+// 浏览模式（手柄）优先：浏览态下继续由 gamepad.scss 的 browse-mode 规则隐藏所有 UI。
+#canvas-container.clean-view:not(.browse-mode) > *:not(#canvas):not(#trajectory-canvas):not(#view-quick-controls) {
+    display: none !important;
+}
+
+// The status bar (and the timeline/data-panel siblings) live above the canvas
+// container rather than inside it, so hide those too while cleaning the view.
+#editor-container.clean-view > *:not(#main-container),
+#editor-container.clean-view #main-container > *:not(#canvas-container) {
+    display: none !important;
+}
+
+// 视野角快捷面板本身降到零尺寸并透明，只留下其中的恢复按钮。
+#canvas-container.clean-view:not(.browse-mode) #view-quick-controls {
+    width: 0;
+    height: 0;
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    pointer-events: none;
+}
+
+#canvas-container.clean-view:not(.browse-mode) #view-quick-controls > *:not(.vqc-clean-view-btn) {
+    display: none !important;
+}
+
+// 清屏后按钮固定到左上角，保持可恢复；再次进入全屏/退出全屏也一直可见。
+#canvas-container.clean-view:not(.browse-mode) #view-quick-controls > .vqc-clean-view-btn {
+    position: fixed;
+    left: 12px;
+    top: 12px;
+    transform: none;
+    z-index: 100;
+    pointer-events: auto;
+}

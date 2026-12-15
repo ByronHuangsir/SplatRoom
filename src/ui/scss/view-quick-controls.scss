@@ -89,4 +89,66 @@
             width: 100%;
         }
     }
+
+    // 「清屏（全屏）」按钮：挂在面板右侧（面板本身仍负责菜单栏右侧的定位）。
+    // 清屏后由 clean-view.scss 改成固定左上角，只留下这个恢复按钮。
+    > .vqc-clean-view-btn {
+        position: absolute;
+        left: calc(100% + 8px);
+        top: 50%;
+        transform: translateY(-50%);
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background-color: rgba(24, 24, 24, 0.78);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        backdrop-filter: blur(4px);
+        color: $text-primary;
+        cursor: pointer;
+        pointer-events: auto;
+        user-select: none;
+        z-index: 1;
+        transition:
+            background-color 0.15s ease,
+            color 0.15s ease,
+            border-color 0.15s ease;
+
+        svg {
+            display: none;
+            width: 16px;
+            height: 16px;
+            pointer-events: none;
+        }
+
+        .vqc-clean-icon-enter {
+            display: block;
+        }
+
+        &.active {
+            color: $clr-hilight;
+            border-color: rgba(255, 102, 0, 0.35);
+
+            .vqc-clean-icon-enter {
+                display: none;
+            }
+
+            .vqc-clean-icon-exit {
+                display: block;
+            }
+        }
+
+        &:hover {
+            background-color: rgba(40, 40, 40, 0.9);
+            color: $clr-hilight;
+        }
+
+        &:focus-visible {
+            outline: 1px solid $clr-hilight;
+            outline-offset: 1px;
+        }
+    }
 }

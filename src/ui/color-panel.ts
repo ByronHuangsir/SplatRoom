@@ -122,8 +122,10 @@ class ColorPanel extends Container {
         const makeCategorySection = (labelKey: string, extraElement?: Container, resetAction?: () => void): { section: Container, content: Container } => {
             const section = new Container({ class: 'color-panel-category' });
             const catHeader = new Container({ class: 'color-panel-category-header' });
+            const arrow = new Label({ class: 'color-panel-category-arrow', text: '\u25BC' });
             const lbl = new Label({ class: 'color-panel-category-label' });
             i18n.bindText(lbl, labelKey);
+            catHeader.append(arrow);
             catHeader.append(lbl);
             if (extraElement) {
                 catHeader.append(extraElement);
@@ -137,6 +139,24 @@ class ColorPanel extends Container {
             section.append(catHeader);
             const content = new Container({ class: 'color-panel-category-content' });
             section.append(content);
+
+            // Each category is collapsible from its header. Reset and the
+            // white-balance eyedropper sit inside the header and must keep
+            // their old behaviour without toggling the section.
+            let collapsed = false;
+            catHeader.dom.style.cursor = 'pointer';
+            catHeader.dom.addEventListener('click', (e: MouseEvent) => {
+                if ((e.target as HTMLElement)?.closest('.category-reset-btn, .eyedropper-btn')) {
+                    return;
+                }
+                collapsed = !collapsed;
+                // #color-panel .color-panel-category-content has higher
+                // specificity than PCUI's .pcui-hidden rule, so use the
+                // panel's own !important .hidden helper (also used by the
+                // HSL tab content) instead of the `hidden` property.
+                content.class[collapsed ? 'add' : 'remove']('hidden');
+                arrow.text = collapsed ? '\u25B6' : '\u25BC';
+            });
             return { section, content };
         };
 

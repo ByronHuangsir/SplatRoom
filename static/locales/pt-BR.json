@@ -735,5 +735,7 @@
   "mode-toolbar.centers.tooltip": "Um ponto no centro de cada gaussiana. Seleciona pelo centro.",
   "mode-toolbar.rings.tooltip": "Um contorno da pegada de cada gaussiana. Seleciona pela pegada.",
   "mode-toolbar.markers.tooltip": "Mostrar os marcadores de centro ou anel de todas as gaussianas, selecionadas ou não. Desligado, a cena é renderizada sem adornos e a seleção aparece pela tinta e pelo contorno, ou pelos marcadores quando ambos estão desligados.",
-  "mode-toolbar.xray.tooltip": "Seleciona através de todas as profundidades. Desligado, apenas a superfície visível é selecionada."
+  "mode-toolbar.xray.tooltip": "Seleciona através de todas as profundidades. Desligado, apenas a superfície visível é selecionada.",
+  "tooltip.view-quick-controls.clean-view": "Visualização limpa (tela cheia)",
+  "tooltip.view-quick-controls.exit-clean-view": "Sair da visualização limpa"
 }

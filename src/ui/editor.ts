@@ -136,7 +136,7 @@ class EditorUI {
 
         // 坐标轴正下方的视图快捷控件（视野角 / 显示边界 / 显示网格）——
         // 用户要求：这三个高频开关要随手够到；设置面板里的那三份保持不动（同一套事件）。
-        const viewQuickControls = new ViewQuickControls(events);
+        const viewQuickControls = new ViewQuickControls(events, tooltips);
         canvasContainer.append(viewQuickControls);
 
         // Trajectory overlay canvas (renders camera path on top of 3D view)

@@ -735,5 +735,7 @@
   "mode-toolbar.centers.tooltip": "Un point au centre de chaque gaussienne. Sélectionne par centre.",
   "mode-toolbar.rings.tooltip": "Un contour de l'empreinte de chaque gaussienne. Sélectionne par empreinte.",
   "mode-toolbar.markers.tooltip": "Afficher les marqueurs de centre ou d'anneau de toutes les gaussiennes, sélectionnées ou non. Désactivé, la scène s'affiche telle quelle et la sélection apparaît par sa teinte et son contour, ou par ses marqueurs si les deux sont désactivés.",
-  "mode-toolbar.xray.tooltip": "Sélectionne à travers toutes les profondeurs. Désactivé, seule la surface visible est sélectionnée."
+  "mode-toolbar.xray.tooltip": "Sélectionne à travers toutes les profondeurs. Désactivé, seule la surface visible est sélectionnée.",
+  "tooltip.view-quick-controls.clean-view": "Vue épurée (plein écran)",
+  "tooltip.view-quick-controls.exit-clean-view": "Quitter la vue épurée"
 }

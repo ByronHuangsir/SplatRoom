@@ -735,5 +735,7 @@
   "mode-toolbar.centers.tooltip": "在每个高斯的中心显示一个点。按中心点选择。",
   "mode-toolbar.rings.tooltip": "勾勒每个高斯的足迹轮廓。按足迹选择。",
   "mode-toolbar.markers.tooltip": "显示所有高斯(选中与未选中)的中心或圆环标记。关闭后,场景按原样渲染,选中内容以着色和轮廓显示;两者都关闭时显示其标记。",
-  "mode-toolbar.xray.tooltip": "穿透所有深度进行选择。关闭后,仅选择可见表面。"
+  "mode-toolbar.xray.tooltip": "穿透所有深度进行选择。关闭后,仅选择可见表面。",
+  "tooltip.view-quick-controls.clean-view": "清屏（全屏）",
+  "tooltip.view-quick-controls.exit-clean-view": "退出清屏（全屏）"
 }

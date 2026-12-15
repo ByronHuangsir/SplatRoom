@@ -735,5 +735,7 @@
   "mode-toolbar.centers.tooltip": "Ein Punkt an jedem Gaussian-Zentrum. Auswahl nach Zentrum.",
   "mode-toolbar.rings.tooltip": "Eine Umrandung der Fläche jedes Gaussians. Auswahl nach Fläche.",
   "mode-toolbar.markers.tooltip": "Die Zentrums- oder Ringmarker aller Gaussians anzeigen, ausgewählt und nicht ausgewählt. Aus: die Szene wird schlicht gerendert, die Auswahl zeigt sich durch Tönung und Umriss oder, wenn beide aus sind, durch ihre Marker.",
-  "mode-toolbar.xray.tooltip": "Auswahl durch alle Tiefen. Aus: nur die sichtbare Oberfläche wird ausgewählt."
+  "mode-toolbar.xray.tooltip": "Auswahl durch alle Tiefen. Aus: nur die sichtbare Oberfläche wird ausgewählt.",
+  "tooltip.view-quick-controls.clean-view": "Ansicht bereinigen (Vollbild)",
+  "tooltip.view-quick-controls.exit-clean-view": "Bereinigte Ansicht beenden"
 }
