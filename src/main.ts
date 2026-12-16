@@ -2,6 +2,7 @@ import { WebPCodec, WorkerQueue } from '@playcanvas/splat-transform';
 import { Color, createGraphicsDevice } from 'playcanvas';
 
 import { registerAnimationControllerEvents } from './animation/animation-controller';
+import { registerColorLutEvents } from './app/color-lut';
 import { registerDocEvents } from './app/doc';
 import { registerEditorEvents, registerCropBoxEvents, registerSurfaceRefineEvents } from './app/editor';
 import { initFileHandler } from './app/file-handler';
@@ -451,6 +452,7 @@ const main = async () => {
 
     // register effects events (timeline-driven scatter effect track)
     registerEffectsEvents(events, () => scene);
+    registerColorLutEvents(events, () => scene);
 
     // show the active selection op (add/remove/intersect) at the cursor
     registerSelectCursor(events, editorUI.toolsContainer.dom);
@@ -505,6 +507,10 @@ const main = async () => {
         }]);
     }
 
+    // Offer to recover a previous unsaved project from the private default
+    // autosave. Actually loading it is deferred until the user confirms, so
+    // this does not interfere with URL-provided models above.
+    await events.invoke('doc.checkAutosave');
 
     // handle OS-based file association in PWA mode
     if ('launchQueue' in window) {

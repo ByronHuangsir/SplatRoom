@@ -139,7 +139,8 @@
         user-select: none;
     }
 
-    .color-grade-toggle {
+    .color-grade-toggle,
+    .color-lut-toggle {
         // Keep the custom switch on the same scale as PCUI's standard 30×16
         // boolean toggle; the old 40×22 pill looked oversized next to it.
         width: 30px;
@@ -155,7 +156,8 @@
             background-color: $clr-hilight;
         }
 
-        .color-grade-toggle-knob {
+        .color-grade-toggle-knob,
+        .color-lut-toggle-knob {
             position: absolute;
             top: 2px;
             left: 2px;
@@ -171,7 +173,8 @@
             box-shadow: none !important;
         }
 
-        &.on .color-grade-toggle-knob {
+        &.on .color-grade-toggle-knob,
+        &.on .color-lut-toggle-knob {
             transform: translateX(14px);
         }
     }
@@ -182,6 +185,50 @@
         .color-panel-row {
             opacity: 0.4;
             pointer-events: none;
+        }
+
+        // The LUT is a project-level look, not a selected-splat grade
+        // parameter, so it must stay usable when the splat grade is off.
+        .color-panel-category.lut-section .color-panel-row {
+            opacity: 1;
+            pointer-events: auto;
+        }
+    }
+
+    // ---- External .cube LUT ----
+
+    .color-lut-name {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: $clr-default;
+        text-align: right;
+    }
+
+    .color-lut-buttons {
+        display: flex;
+        gap: 6px;
+        padding: 4px 10px 2px;
+        flex-wrap: wrap;
+    }
+
+    .color-lut-button {
+        flex: 1 1 0;
+        min-width: 0;
+        height: 26px;
+        padding: 0 6px;
+        line-height: 26px;
+        border-radius: 4px;
+        background-color: $bcg-dark;
+        color: $clr-default;
+        font-size: 11px;
+        text-transform: none;
+
+        &:hover:not(.pcui-disabled) {
+            background-color: $bcg-light;
+            color: $clr-hilight;
         }
     }
 

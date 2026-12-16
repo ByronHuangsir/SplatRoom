@@ -1,5 +1,6 @@
 // Verify the color-panel polish:
-//   - every category starts collapsed and toggles from its header (arrow stays in sync);
+//   - every category (including the project-level LUT section) starts
+//     collapsed and toggles from its header (arrow stays in sync);
 //   - reset buttons inside headers do not toggle the section;
 //   - the bottom "Apply Color Grade" switch uses the same compact scale as
 //     PCUI's standard 30x16 toggle instead of the old 40x22 pill.
@@ -91,8 +92,8 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         const allCollapsedAgain = toggles.out.every(t => t.collapsed.visible === false && t.collapsed.arrow === '▶');
         const checks = [
             {
-                name: 'color panel is open with five categories, all collapsed by default',
-                pass: initial.panelVisible && initial.categories === 5 &&
+                name: 'color panel is open with six categories, all collapsed by default',
+                pass: initial.panelVisible && initial.categories === 6 &&
                     initial.arrows.every(a => a === '▶') && initial.expanded.every(v => v === false),
                 detail: `visible=${initial.panelVisible} categories=${initial.categories} arrows=${JSON.stringify(initial.arrows)} expanded=${JSON.stringify(initial.expanded)}`
             },

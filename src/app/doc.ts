@@ -2,6 +2,7 @@ import { ZipFileSystem, ZipReadFileSystem } from '@playcanvas/splat-transform';
 
 import { recentFiles } from './recent-files';
 import { AnimationController } from '../animation/animation-controller';
+import type { AudioDocData } from '../audio/audio-manager';
 import { Events } from '../core/events';
 import { BrowserFileSystem, BlobReadSource } from '../io/index';
 import { Scene } from '../scene/scene';
@@ -62,6 +63,120 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     // this file handle is updated as the current document is loaded and saved
     let documentFileHandle: FileSystemFileHandle = null;
 
+    // ---- Autosave / default local autosave ----
+    //
+    // Every meaningful edit schedules a quiet save. If the current project has
+    // an open .ssproj handle we write back to it; unsaved projects use an OPFS
+    // default autosave file that can be recovered on the next launch.
+    const AUTOSAVE_DEBOUNCE_MS = 2000;
+    const AUTOSAVE_MAX_DELAY_MS = 15000;
+    const AUTOSAVE_DIR = 'autosave';
+    const AUTOSAVE_FILE = 'default.ssproj';
+
+    let isLoading = false;
+    let autosaveRevision = 0;
+    let lastAutosaveRevision = 0;
+    let autosavePendingSince = 0;
+    let autosaveTimer: number | null = null;
+    let autosaveCheckDone = false;
+    let saveTail: Promise<void> = Promise.resolve();
+
+    // Serializes writes from manual save and autosave so two writers can never
+    // open createWritable() on the same file at once.
+    const withSaveLock = <T>(fn: () => Promise<T> | T): Promise<T> => {
+        const run = saveTail.then(fn, fn);
+        saveTail = run.then((): void => undefined, (): void => undefined);
+        return run;
+    };
+
+    const clearAutosaveTimer = () => {
+        if (autosaveTimer !== null) {
+            window.clearTimeout(autosaveTimer);
+            autosaveTimer = null;
+        }
+    };
+
+    const resetAutosaveTracking = () => {
+        clearAutosaveTimer();
+        autosaveRevision = 0;
+        lastAutosaveRevision = 0;
+        autosavePendingSince = 0;
+    };
+
+    const getAutosaveRoot = async (): Promise<FileSystemDirectoryHandle | null> => {
+        const storage = navigator.storage as StorageManager & {
+            getDirectory?: () => Promise<FileSystemDirectoryHandle>;
+        };
+        if (typeof storage?.getDirectory !== 'function') {
+            return null;
+        }
+        try {
+            return await storage.getDirectory();
+        } catch (e) {
+            console.warn('[doc.autosave] OPFS unavailable:', e);
+            return null;
+        }
+    };
+
+    const getAutosaveDir = async (create: boolean): Promise<FileSystemDirectoryHandle | null> => {
+        const root = await getAutosaveRoot();
+        if (!root) return null;
+        try {
+            return await root.getDirectoryHandle(AUTOSAVE_DIR, { create });
+        } catch (e) {
+            if (!create && (e as DOMException)?.name === 'NotFoundError') {
+                return null;
+            }
+            console.warn('[doc.autosave] failed to open autosave folder:', e);
+            return null;
+        }
+    };
+
+    const getAutosaveFileHandle = async (create: boolean): Promise<FileSystemFileHandle | null> => {
+        const dir = await getAutosaveDir(create);
+        if (!dir) return null;
+        try {
+            return await dir.getFileHandle(AUTOSAVE_FILE, { create });
+        } catch (e) {
+            if (!create && (e as DOMException)?.name === 'NotFoundError') {
+                return null;
+            }
+            console.warn('[doc.autosave] failed to open autosave file:', e);
+            return null;
+        }
+    };
+
+    const removeDefaultAutosave = async () => {
+        const dir = await getAutosaveDir(false);
+        if (!dir) return;
+        try {
+            await dir.removeEntry(AUTOSAVE_FILE);
+        } catch (e) {
+            if ((e as DOMException)?.name !== 'NotFoundError') {
+                console.warn('[doc.autosave] failed to remove default autosave:', e);
+            }
+        }
+    };
+
+    // Best-effort read-write permission request for a file chosen by the user.
+    // Auto-save can only write back when this permission is granted; if it is
+    // declined the project still opens, and autosave falls back to the private
+    // default file.
+    const ensureWritePermission = async (handle: FileSystemFileHandle): Promise<boolean> => {
+        try {
+            if (typeof handle.queryPermission === 'function' &&
+                await handle.queryPermission({ mode: 'readwrite' }) === 'granted') {
+                return true;
+            }
+            if (typeof handle.requestPermission === 'function') {
+                return await handle.requestPermission({ mode: 'readwrite' }) === 'granted';
+            }
+        } catch {
+            // Permission prompts can be dismissed; opening must still succeed.
+        }
+        return false;
+    };
+
     // show the user a reset confirmation popup
     const getResetConfirmation = async () => {
         const result = await events.invoke('showPopup', {
@@ -89,7 +204,10 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     // a failed load leaves the scene reset but must NOT bind the file handle,
     // otherwise a subsequent Ctrl+S would overwrite the user's original file
     // with the empty scene.
-    const loadDocument = async (file: Blob): Promise<boolean> => {
+    const loadDocumentInternal = async (file: Blob): Promise<boolean> => {
+        isLoading = true;
+        clearAutosaveTimer();
+        autosavePendingSince = 0;
         events.fire('startSpinner');
 
         // Create streaming ZIP reader from the file
@@ -176,7 +294,42 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             events.invoke('docDeserialize.poseSets', document.poseSets, document.camera?.fov);
             events.invoke('docDeserialize.tracks', document.tracks);
             events.invoke('docDeserialize.view', document.view);
+            events.invoke('docDeserialize.effects', document.effects);
             scene.camera.docDeserialize(document.camera);
+
+            // Timeline audio clips. Audio bytes live in the archive as
+            // audio_N.bin; document.json only carries the placement metadata.
+            const audioFiles: AudioDocData['files'] = [];
+            for (const clip of Array.isArray(document.audio) ? document.audio : []) {
+                if (!clip?.file) continue;
+                try {
+                    const source = await zipFs.createSource(clip.file);
+                    const data = await source.read().readAll();
+                    source.close();
+                    audioFiles.push({ filename: clip.file, data });
+                } catch (e) {
+                    console.warn(`[doc.load] audio asset missing: ${clip.file}`, e);
+                }
+            }
+            await events.invoke('docDeserialize.audio', {
+                clips: Array.isArray(document.audio) ? document.audio : [],
+                files: audioFiles
+            });
+
+            // External colour LUT, if this project has one. Older projects
+            // have no colorLut field and simply keep the identity state.
+            let colorLutText: string | null = null;
+            if (document.colorLut?.file) {
+                try {
+                    const source = await zipFs.createSource(document.colorLut.file);
+                    const data = await source.read().readAll();
+                    source.close();
+                    colorLutText = new TextDecoder().decode(data);
+                } catch (e) {
+                    console.warn(`[doc.load] LUT asset missing: ${document.colorLut.file}`, e);
+                }
+            }
+            await events.invoke('docDeserialize.colorLut', document.colorLut ?? null, colorLutText);
 
             // refresh the pivot to reflect the loaded transform
             const currentSelection = events.invoke('selection');
@@ -204,14 +357,27 @@ const registerDocEvents = (scene: Scene, events: Events) => {
 
             // Clean up resources
             zipFs.close();
+            isLoading = false;
+            resetAutosaveTracking();
         }
+    };
+
+    // Loading is serialized with saves. This both prevents an in-flight
+    // autosave from touching the GPU/LOD state while a new scene is being
+    // assembled and avoids two doc writers competing for the same handle.
+    const loadDocument = (file: Blob): Promise<boolean> => {
+        clearAutosaveTimer();
+        return withSaveLock(() => loadDocumentInternal(file));
     };
 
     // 返回是否保存成功：失败时 fire doc.saved 会清空脏标记（scene.dirty），
     // 导致 Electron 关闭确认被绕过、未保存修改静默丢失。因此仅在成功时
     // 才允许调用方触发 doc.saved。
-    const saveDocument = async (options: { stream?: FileSystemWritableFileStream, filename?: string }): Promise<boolean> => {
-        events.fire('startSpinner');
+    const saveDocument = async (options: { stream?: FileSystemWritableFileStream, filename?: string, silent?: boolean }): Promise<boolean> => {
+        const silent = options.silent === true;
+        if (!silent) {
+            events.fire('startSpinner');
+        }
 
         // 2026-10-20 审查修复（P0-4）：保存**必须**在全分辨率上做（与 scene.write 同一理由）。
         // 保存写的是 `splat.splatData`（当前绑定的数据），代理层在绑时会把 10%~35% 的抽稀数据
@@ -225,6 +391,11 @@ const registerDocEvents = (scene: Scene, events: Events) => {
 
         try {
             const splats = events.invoke('scene.allSplats') as Splat[];
+            const audio = events.invoke('docSerialize.audio') as AudioDocData;
+            const colorLut = events.invoke('docSerialize.colorLut') as {
+                meta: any;
+                file: { filename: string, data: Uint8Array } | null;
+            };
 
             const document = {
                 version: 1,
@@ -233,6 +404,9 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 poseSets: events.invoke('docSerialize.poseSets'),
                 tracks: events.invoke('docSerialize.tracks'),
                 timeline: events.invoke('docSerialize.timeline'),
+                effects: events.invoke('docSerialize.effects'),
+                audio: audio.clips,
+                colorLut: colorLut?.meta ?? null,
                 splats: splats.map(s => s.docSerialize())
             };
 
@@ -262,6 +436,20 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 await writeSplatFile([splats[i]], serializeSettings, 'ply', `splat_${i}.ply`, {}, zipFs);
             }
 
+            // Write timeline audio assets (raw compressed bytes; see audio-manager).
+            for (const file of audio.files) {
+                const writer = await zipFs.createWriter(file.filename);
+                await writer.write(file.data);
+                await writer.close();
+            }
+
+            // Write the external colour LUT (original .cube text).
+            if (colorLut?.file) {
+                const writer = await zipFs.createWriter(colorLut.file.filename);
+                await writer.write(colorLut.file.data);
+                await writer.close();
+            }
+
             // Close zip (also closes underlying browser writer)
             await zipFs.close();
             return true;
@@ -287,6 +475,10 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             }
 
             const permissionDenied = error instanceof Error && error.name === 'NotAllowedError';
+            if (silent) {
+                console.error('[doc.autosave] silent save failed:', error);
+                return false;
+            }
             const message = permissionDenied ?
                 i18n.t('doc.save-permission-denied') :
                 `'${error.message ?? error}'\n\n${i18n.t('doc.save-file-corrupted')}`;
@@ -298,8 +490,176 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             return false;
         } finally {
             events.invoke('lod.unpin');
-            events.fire('stopSpinner');
+            if (!silent) {
+                events.fire('stopSpinner');
+            }
         }
+    };
+
+    // ---- Autosave scheduling ----
+
+    const scheduleAutosave = () => {
+        if (isLoading) return;
+        const now = performance.now();
+        if (autosavePendingSince === 0) {
+            autosavePendingSince = now;
+        }
+        clearAutosaveTimer();
+        const elapsed = now - autosavePendingSince;
+        const wait = Math.max(0, Math.min(AUTOSAVE_DEBOUNCE_MS, AUTOSAVE_MAX_DELAY_MS - elapsed));
+        autosaveTimer = window.setTimeout(() => {
+            autosaveTimer = null;
+            void runAutosave();
+        }, wait);
+    };
+
+    const noteDocumentChange = () => {
+        if (isLoading) return;
+        autosaveRevision++;
+        scheduleAutosave();
+    };
+
+    const runAutosave = async () => {
+        if (isLoading || autosavePendingSince === 0) return;
+        if (autosaveRevision === lastAutosaveRevision) {
+            autosavePendingSince = 0;
+            return;
+        }
+
+        let saved = false;
+        let wroteCurrentFile = false;
+        let savedRevision = autosaveRevision;
+
+        await withSaveLock(async () => {
+            if (isLoading) return;
+            if (autosaveRevision === lastAutosaveRevision) {
+                autosavePendingSince = 0;
+                return;
+            }
+
+            savedRevision = autosaveRevision;
+            const current = documentFileHandle;
+
+            if (current) {
+                let writable = true;
+                if (typeof current.queryPermission === 'function') {
+                    try {
+                        writable = (await current.queryPermission({ mode: 'readwrite' })) === 'granted';
+                    } catch {
+                        writable = false;
+                    }
+                }
+                if (writable) {
+                    try {
+                        const stream = await current.createWritable();
+                        const ok = await saveDocument({ stream, silent: true });
+                        if (ok) {
+                            saved = true;
+                            wroteCurrentFile = true;
+                        }
+                    } catch (error) {
+                        console.warn('[doc.autosave] current project write failed, falling back to local autosave:', error);
+                    }
+                }
+            }
+
+            if (!saved) {
+                const handle = await getAutosaveFileHandle(true);
+                if (handle) {
+                    try {
+                        const stream = await handle.createWritable();
+                        const ok = await saveDocument({ stream, silent: true });
+                        if (ok) {
+                            saved = true;
+                        }
+                    } catch (error) {
+                        console.warn('[doc.autosave] default local autosave write failed:', error);
+                    }
+                }
+            }
+
+            if (saved) {
+                lastAutosaveRevision = Math.max(lastAutosaveRevision, savedRevision);
+            }
+        });
+
+        if (!saved) {
+            // Don't spin forever on a permanently unavailable storage backend;
+            // retry only when the user changes the document again.
+            console.warn('[doc.autosave] save failed; waiting for the next document change');
+            return;
+        }
+
+        // A current-project autosave is a real save: clear the unsaved-changes
+        // marker, but only if no newer edit arrived while the archive was being
+        // written.
+        if (wroteCurrentFile && savedRevision === autosaveRevision) {
+            events.fire('doc.saved');
+        }
+
+        if (autosaveRevision > lastAutosaveRevision) {
+            scheduleAutosave();
+        } else {
+            autosavePendingSince = 0;
+        }
+    };
+
+    const documentAffectsAutosave = (op: any): boolean => {
+        if (!op) return true;
+        if (op.selectionOnly === true) return false;
+        if (Array.isArray(op.ops)) {
+            return op.ops.some(documentAffectsAutosave);
+        }
+        return true;
+    };
+
+    // ---- Default local autosave recovery ----
+
+    const checkAutosaveAtStartup = async (): Promise<boolean> => {
+        if (autosaveCheckDone) return false;
+        autosaveCheckDone = true;
+
+        if (!events.invoke('scene.empty')) {
+            return false;
+        }
+
+        const handle = await getAutosaveFileHandle(false);
+        if (!handle) return false;
+
+        let file: File;
+        try {
+            file = await handle.getFile();
+        } catch (e) {
+            console.warn('[doc.autosave] cannot read default autosave:', e);
+            return false;
+        }
+        if (!file || file.size === 0) {
+            await removeDefaultAutosave();
+            return false;
+        }
+
+        const modified = file.lastModified ? new Date(file.lastModified).toLocaleString() : '';
+        const result = await events.invoke('showPopup', {
+            type: 'yesno',
+            header: i18n.t('doc.autosave-restore-header'),
+            message: i18n.t('doc.autosave-restore-message', { time: modified }),
+            buttons: [
+                { label: i18n.t('doc.autosave-restore'), action: 'restore' },
+                { label: i18n.t('doc.autosave-discard'), action: 'discard' }
+            ]
+        });
+
+        if (result?.action === 'restore') {
+            const ok = await loadDocument(file);
+            if (ok) {
+                documentFileHandle = null;
+                events.fire('doc.setName', i18n.t('doc.autosave-name'));
+                return true;
+            }
+        } else if (result?.action === 'discard') {
+            await removeDefaultAutosave();
+        }
+        return false;
     };
 
     // handle user requesting a new document
@@ -307,11 +667,20 @@ const registerDocEvents = (scene: Scene, events: Events) => {
         if (!await getResetConfirmation()) {
             return false;
         }
-        resetScene();
-        // new documents start from the user's stored preferences rather than
-        // whatever view state the previous document left behind
-        events.fire('preferences.apply');
-        return true;
+        return withSaveLock(() => {
+            clearAutosaveTimer();
+            isLoading = true;
+            try {
+                resetScene();
+                // new documents start from the user's stored preferences rather than
+                // whatever view state the previous document left behind
+                events.fire('preferences.apply');
+            } finally {
+                isLoading = false;
+                resetAutosaveTracking();
+            }
+            return true;
+        });
     });
 
     // handle document file being dropped
@@ -326,6 +695,10 @@ const registerDocEvents = (scene: Scene, events: Events) => {
         // URL-only loads arrive as an ArrayBuffer (see file-handler); the zip
         // reader needs a Blob.
         const blob = file instanceof ArrayBuffer ? new Blob([file]) : file;
+
+        if (handle) {
+            await ensureWritePermission(handle);
+        }
 
         const ok = await loadDocument(blob);
         if (!ok) return false;
@@ -360,6 +733,8 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                 if (fileHandles?.length === 1) {
                     const fileHandle = fileHandles[0];
 
+                    await ensureWritePermission(fileHandle);
+
                     // only bind the file handle when the load actually
                     // succeeded (a failed load must not let Ctrl+S overwrite
                     // the original file with the empty scene)
@@ -390,6 +765,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
                     return false;
                 }
             }
+            await ensureWritePermission(fileHandle);
 
             const ok = await loadDocument(await fileHandle.getFile());
             if (!ok) return;
@@ -410,61 +786,153 @@ const registerDocEvents = (scene: Scene, events: Events) => {
         }
     });
 
-    events.function('doc.save', async () => {
-        if (documentFileHandle) {
-            try {
-                const ok = await saveDocument({
-                    stream: await documentFileHandle.createWritable()
-                });
-                if (ok) events.fire('doc.saved');
-            } catch (error) {
-                if (error.name !== 'AbortError') {
-                    // NotAllowedError (permission revoked) must not be silent:
-                    // the user believes the save worked and may close the
-                    // window, losing the document.
-                    if (error.name === 'NotAllowedError') {
-                        await events.invoke('showPopup', {
-                            type: 'error',
-                            header: i18n.t('doc.save-failed'),
-                            message: i18n.t('doc.save-permission-denied')
-                        });
-                    } else {
-                        console.error(error);
-                    }
-                }
-            }
+    const showManualSaveError = async (error: any) => {
+        if (error?.name === 'AbortError') return;
+        // NotAllowedError (permission revoked) must not be silent: the user
+        // believes the save worked and may close the window, losing the
+        // document.
+        if (error?.name === 'NotAllowedError') {
+            await events.invoke('showPopup', {
+                type: 'error',
+                header: i18n.t('doc.save-failed'),
+                message: i18n.t('doc.save-permission-denied')
+            });
         } else {
-            await events.invoke('doc.saveAs');
+            console.error(error);
         }
-    });
+    };
 
-    events.function('doc.saveAs', async () => {
+    const finishManualSave = async (savedRevision: number, newHandle?: FileSystemFileHandle) => {
+        if (newHandle) {
+            documentFileHandle = newHandle;
+            events.fire('doc.setName', newHandle.name);
+            recentFiles.add(newHandle);
+        }
+
+        lastAutosaveRevision = Math.max(lastAutosaveRevision, savedRevision);
+        if (savedRevision === autosaveRevision) {
+            clearAutosaveTimer();
+            autosavePendingSince = 0;
+            events.fire('doc.saved');
+        } else {
+            // Edits arrived while the archive was being written. Keep them
+            // dirty and let autosave catch up instead of wrongly clearing the
+            // unsaved marker.
+            scheduleAutosave();
+        }
+
+        // A bound project is now safely on disk. Drop the private recovery
+        // copy so the next launch does not offer an older duplicate.
+        if (documentFileHandle) {
+            await removeDefaultAutosave();
+        }
+    };
+
+    const saveAsImpl = async (): Promise<boolean> => {
         if (window.showSaveFilePicker) {
+            let handle: FileSystemFileHandle;
             try {
-                const handle = await window.showSaveFilePicker({
+                handle = await window.showSaveFilePicker({
                     id: 'SplatRoomDocumentSave',
                     types: SuperFileType,
                     suggestedName: 'scene.ssproj'
                 });
+            } catch (error) {
+                await showManualSaveError(error);
+                return false;
+            }
+            if (!handle) return false;
+
+            return withSaveLock(async () => {
+                const savedRevision = autosaveRevision;
+                try {
+                    const ok = await saveDocument({ stream: await handle.createWritable() });
+                    if (ok) {
+                        await finishManualSave(savedRevision, handle);
+                    }
+                    return ok;
+                } catch (error) {
+                    await showManualSaveError(error);
+                    return false;
+                }
+            });
+        }
+
+        // Browser fallback (no File System Access API). This produces a
+        // download and therefore cannot become the handle used by autosave.
+        return withSaveLock(async () => {
+            const savedRevision = autosaveRevision;
+            try {
+                const ok = await saveDocument({ filename: 'scene.ssproj' });
+                if (ok) {
+                    await finishManualSave(savedRevision);
+                }
+                return ok;
+            } catch (error) {
+                await showManualSaveError(error);
+                return false;
+            }
+        });
+    };
+
+    const saveToCurrentHandle = (): Promise<boolean> => {
+        return withSaveLock(async () => {
+            const handle = documentFileHandle;
+            if (!handle) return false;
+            const savedRevision = autosaveRevision;
+            try {
                 const ok = await saveDocument({ stream: await handle.createWritable() });
                 if (ok) {
-                    documentFileHandle = handle;
-                    events.fire('doc.setName', handle.name);
-                    events.fire('doc.saved');
-                    recentFiles.add(handle);
+                    await finishManualSave(savedRevision);
                 }
+                return ok;
             } catch (error) {
-                if (error.name !== 'AbortError') {
-                    console.error(error);
-                }
+                await showManualSaveError(error);
+                return false;
             }
-        } else {
-            const ok = await saveDocument({
-                filename: 'scene.ssproj'
-            });
-            if (ok) events.fire('doc.saved');
+        });
+    };
+
+    events.function('doc.save', () => {
+        // If there is no bound file, open the picker immediately while the
+        // click still carries transient user activation. The actual write is
+        // queued behind any in-flight autosave.
+        if (!documentFileHandle) {
+            return saveAsImpl();
+        }
+        return saveToCurrentHandle();
+    });
+
+    events.function('doc.saveAs', () => {
+        return saveAsImpl();
+    });
+
+    // Every meaningful project change schedules a quiet autosave. Selection
+    // operations are not serialized (selection state is intentionally not
+    // kept in .ssproj), so they do not create needless archive writes.
+    events.on('edit.apply', (op: any) => {
+        if (documentAffectsAutosave(op)) {
+            noteDocumentChange();
         }
     });
+    events.on('effects.changed', noteDocumentChange);
+    events.on('audio.changed', noteDocumentChange);
+    events.on('colorLut.changed', noteDocumentChange);
+    events.on('scene.elementAdded', noteDocumentChange);
+    events.on('scene.elementRemoved', noteDocumentChange);
+    [
+        'timeline.frames',
+        'timeline.frameRate',
+        'timeline.smoothness',
+        'timeline.loop',
+        'timeline.speedMode',
+        'timeline.playSpeed'
+    ].forEach(eventName => events.on(eventName, noteDocumentChange));
+
+    // Called once from main after startup/URL imports. If the previous
+    // session left an unsaved project in the private default autosave, offer
+    // to restore it before the user starts working.
+    events.function('doc.checkAutosave', () => checkAutosaveAtStartup());
 
     // doc name
 

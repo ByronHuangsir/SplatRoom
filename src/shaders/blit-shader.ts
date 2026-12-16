@@ -31,6 +31,44 @@ const fragmentShader = /* glsl*/ `
     uniform float resolveMode;
     uniform vec2 srcTexel;          // 1 / 源纹理尺寸
 
+    // External project colour LUT. The atlas is a 33³ RGBA32F strip; see
+    // src/core/color-lut.ts. The identity texture is bound while disabled,
+    // so the sampler always has a valid resource.
+    uniform sampler2D colorLut;
+    uniform float lutEnabled;
+    uniform float lutStrength;
+
+    const int LUT_N = 33;
+    const int LUT_MAX = 32;
+
+    vec3 applyColorLut(vec3 color) {
+        if (lutEnabled < 0.5 || lutStrength <= 0.0) {
+            return color;
+        }
+        vec3 p = clamp(color, vec3(0.0), vec3(1.0)) * float(LUT_MAX);
+        ivec3 i0 = ivec3(floor(p));
+        ivec3 i1 = min(i0 + ivec3(1), ivec3(LUT_MAX));
+        vec3 f = p - vec3(i0);
+
+        vec3 c000 = texelFetch(colorLut, ivec2(i0.z * LUT_N + i0.x, i0.y), 0).rgb;
+        vec3 c100 = texelFetch(colorLut, ivec2(i0.z * LUT_N + i1.x, i0.y), 0).rgb;
+        vec3 c010 = texelFetch(colorLut, ivec2(i0.z * LUT_N + i0.x, i1.y), 0).rgb;
+        vec3 c110 = texelFetch(colorLut, ivec2(i0.z * LUT_N + i1.x, i1.y), 0).rgb;
+        vec3 c001 = texelFetch(colorLut, ivec2(i1.z * LUT_N + i0.x, i0.y), 0).rgb;
+        vec3 c101 = texelFetch(colorLut, ivec2(i1.z * LUT_N + i1.x, i0.y), 0).rgb;
+        vec3 c011 = texelFetch(colorLut, ivec2(i1.z * LUT_N + i0.x, i1.y), 0).rgb;
+        vec3 c111 = texelFetch(colorLut, ivec2(i1.z * LUT_N + i1.x, i1.y), 0).rgb;
+
+        vec3 c00 = mix(c000, c100, f.x);
+        vec3 c10 = mix(c010, c110, f.x);
+        vec3 c01 = mix(c001, c101, f.x);
+        vec3 c11 = mix(c011, c111, f.x);
+        vec3 c0 = mix(c00, c10, f.y);
+        vec3 c1 = mix(c01, c11, f.y);
+        vec3 lutColor = mix(c0, c1, f.z);
+        return mix(color, lutColor, clamp(lutStrength, 0.0, 1.0));
+    }
+
     vec4 quadAvg(ivec2 quad) {
         ivec2 o = quad * 2;
         vec4 a = texelFetch(srcTexture, o + ivec2(0, 0), 0);
@@ -50,7 +88,8 @@ const fragmentShader = /* glsl*/ `
         vec4 direct = texelFetch(srcTexture, texel, 0);
 
         if (resolveMode < 0.5) {
-            gl_FragColor = direct;      // 历史路径：原样拷贝
+            direct.rgb = applyColorLut(direct.rgb);
+            gl_FragColor = direct;      // 历史路径：原样拷贝（随后应用工程 LUT）
             return;
         }
 
@@ -62,6 +101,7 @@ const fragmentShader = /* glsl*/ `
         vec4 q3 = texelFetch(srcTexture, quad * 2 + ivec2(1, 1), 0);
         float sentinels = step(1.5, q0.a) + step(1.5, q1.a) + step(1.5, q2.a) + step(1.5, q3.a);
         if (sentinels < 0.5) {
+            direct.rgb = applyColorLut(direct.rgb);
             gl_FragColor = direct;      // 附近没有随机样本：这一像素不属于运动帧的 splat，原样保留
             return;
         }
@@ -76,6 +116,7 @@ const fragmentShader = /* glsl*/ `
         vec4 c11 = quadAvg(quad);
         vec4 resolved = mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
         resolved.a = 1.0;               // 解算后的样本是不透明的 splat 覆盖率近似
+        resolved.rgb = applyColorLut(resolved.rgb);
         gl_FragColor = resolved;
     }
 `;

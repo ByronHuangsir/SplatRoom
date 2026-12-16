@@ -16,6 +16,7 @@ import { CalcHistogram, CalcHistogramOptions } from './calc-histogram';
 import { CalcPositions } from './calc-positions';
 import { Intersect, IntersectOptions } from './intersect';
 import { SelectByRange, SelectByRangeOptions } from './select-by-range';
+import { getColorLutRenderState } from '../app/color-lut';
 import { Splat } from '../splat/splat';
 
 const resolve = (scope: ScopeSpace, values: any) => {
@@ -59,9 +60,45 @@ class DataProcessor {
             `,
             fragmentGLSL: `
                 uniform sampler2D colorTex;
+                uniform sampler2D colorLut;
+                uniform float lutEnabled;
+                uniform float lutStrength;
+
+                const int LUT_N = 33;
+                const int LUT_MAX = 32;
+
+                vec3 applyColorLut(vec3 color) {
+                    if (lutEnabled < 0.5 || lutStrength <= 0.0) {
+                        return color;
+                    }
+                    vec3 p = clamp(color, vec3(0.0), vec3(1.0)) * float(LUT_MAX);
+                    ivec3 i0 = ivec3(floor(p));
+                    ivec3 i1 = min(i0 + ivec3(1), ivec3(LUT_MAX));
+                    vec3 f = p - vec3(i0);
+
+                    vec3 c000 = texelFetch(colorLut, ivec2(i0.z * LUT_N + i0.x, i0.y), 0).rgb;
+                    vec3 c100 = texelFetch(colorLut, ivec2(i0.z * LUT_N + i1.x, i0.y), 0).rgb;
+                    vec3 c010 = texelFetch(colorLut, ivec2(i0.z * LUT_N + i0.x, i1.y), 0).rgb;
+                    vec3 c110 = texelFetch(colorLut, ivec2(i0.z * LUT_N + i1.x, i1.y), 0).rgb;
+                    vec3 c001 = texelFetch(colorLut, ivec2(i1.z * LUT_N + i0.x, i0.y), 0).rgb;
+                    vec3 c101 = texelFetch(colorLut, ivec2(i1.z * LUT_N + i1.x, i0.y), 0).rgb;
+                    vec3 c011 = texelFetch(colorLut, ivec2(i1.z * LUT_N + i0.x, i1.y), 0).rgb;
+                    vec3 c111 = texelFetch(colorLut, ivec2(i1.z * LUT_N + i1.x, i1.y), 0).rgb;
+
+                    vec3 c00 = mix(c000, c100, f.x);
+                    vec3 c10 = mix(c010, c110, f.x);
+                    vec3 c01 = mix(c001, c101, f.x);
+                    vec3 c11 = mix(c011, c111, f.x);
+                    vec3 c0 = mix(c00, c10, f.y);
+                    vec3 c1 = mix(c01, c11, f.y);
+                    vec3 lutColor = mix(c0, c1, f.z);
+                    return mix(color, lutColor, clamp(lutStrength, 0.0, 1.0));
+                }
                 void main(void) {
                     ivec2 texel = ivec2(gl_FragCoord.xy);
-                    gl_FragColor = texelFetch(colorTex, texel, 0);
+                    vec4 color = texelFetch(colorTex, texel, 0);
+                    color.rgb = applyColorLut(color.rgb);
+                    gl_FragColor = color;
                 }
             `
         });
@@ -111,9 +148,13 @@ class DataProcessor {
 
     copyRt(source: RenderTarget, dest: RenderTarget) {
         const { device } = this;
+        const lut = getColorLutRenderState(device);
 
         resolve(device.scope, {
-            colorTex: source.colorBuffer
+            colorTex: source.colorBuffer,
+            colorLut: lut.texture,
+            lutEnabled: lut.enabled ? 1 : 0,
+            lutStrength: lut.strength
         });
 
         device.setBlendState(BlendState.NOBLEND);

@@ -123,6 +123,31 @@ class Menu extends Container {
         const buttonsContainer = new Container({
             id: 'menu-bar-options'
         });
+        // Quick-save button at the very front of the menu bar. It calls the
+        // same save path as File > Save, so an open .ssproj is written in
+        // place and an unsaved project still opens the Save As picker.
+        const save = new Container({
+            class: 'menu-save'
+        });
+        const saveIcon = createSvg(sceneSave);
+        save.append(saveIcon);
+        save.dom.setAttribute('role', 'button');
+        save.dom.setAttribute('tabindex', '0');
+        i18n.onChange(() => {
+            const label = i18n.t('menu.file.save');
+            save.dom.title = label;
+            save.dom.setAttribute('aria-label', label);
+        }, save);
+        save.dom.addEventListener('click', () => {
+            void events.invoke('doc.save');
+        });
+        save.dom.addEventListener('keydown', (event: KeyboardEvent) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                void events.invoke('doc.save');
+            }
+        });
+        buttonsContainer.append(save);
         buttonsContainer.append(scene);
         buttonsContainer.append(edit);
         buttonsContainer.append(selection);

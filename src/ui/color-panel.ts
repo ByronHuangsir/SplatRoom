@@ -259,6 +259,111 @@ class ColorPanel extends Container {
         curveContent.append(curveEditor);
         curveSection.class.add('curve-section');
 
+        // ---- External .cube LUT (project-level final-image look) ----
+
+        const { section: lutSection, content: lutContent } = makeCategorySection('panel.colors.category.lut');
+        lutSection.class.add('lut-section');
+
+        const lutState = {
+            loaded: false,
+            name: '',
+            enabled: false,
+            strength: 1
+        };
+
+        const lutNameRow = new Container({ class: 'color-panel-row' });
+        const lutNameKey = new Label({ class: 'color-panel-row-label' });
+        i18n.bindText(lutNameKey, 'panel.colors.lut.current');
+        const lutNameLabel = new Label({ class: 'color-lut-name' });
+        lutNameRow.append(lutNameKey);
+        lutNameRow.append(lutNameLabel);
+
+        const lutToggleRow = new Container({ class: 'color-panel-row' });
+        const lutToggleLabel = new Label({ class: 'color-grade-toggle-label' });
+        i18n.bindText(lutToggleLabel, 'panel.colors.lut.enabled');
+        const lutToggle = new Container({ class: 'color-lut-toggle' });
+        const lutToggleKnob = new Label({ class: 'color-lut-toggle-knob' });
+        lutToggle.append(lutToggleKnob);
+        lutToggleRow.append(lutToggleLabel);
+        lutToggleRow.append(new Label({ class: 'panel-header-spacer' }));
+        lutToggleRow.append(lutToggle);
+
+        const lutStrengthRow = new Container({ class: 'color-panel-row' });
+        const lutStrengthLabel = new Label({ class: 'color-panel-row-label' });
+        i18n.bindText(lutStrengthLabel, 'panel.colors.lut.strength');
+        const lutStrengthSlider = new MyFancySliderInput({
+            class: 'color-panel-row-slider',
+            min: 0,
+            max: 1,
+            step: 0.01,
+            value: 1
+        });
+        lutStrengthRow.append(lutStrengthLabel);
+        lutStrengthRow.append(lutStrengthSlider);
+
+        const lutButtons = new Container({ class: 'color-lut-buttons' });
+        const lutImport = new Button({ class: 'color-lut-button' });
+        i18n.bindText(lutImport, 'panel.colors.lut.import');
+        const lutExport = new Button({ class: 'color-lut-button' });
+        i18n.bindText(lutExport, 'panel.colors.lut.export');
+        const lutClear = new Button({ class: 'color-lut-button' });
+        i18n.bindText(lutClear, 'panel.colors.lut.clear');
+        lutButtons.append(lutImport);
+        lutButtons.append(lutExport);
+        lutButtons.append(lutClear);
+
+        lutContent.append(lutNameRow);
+        lutContent.append(lutToggleRow);
+        lutContent.append(lutStrengthRow);
+        lutContent.append(lutButtons);
+
+        const lutApplyUI = () => {
+            lutNameLabel.text = lutState.loaded ? lutState.name : i18n.t('panel.colors.lut.none');
+            lutToggle.class[lutState.loaded && lutState.enabled ? 'add' : 'remove']('on');
+            lutStrengthSlider.value = lutState.strength;
+            lutStrengthSlider.enabled = lutState.loaded;
+            lutExport.enabled = lutState.loaded;
+            lutClear.enabled = lutState.loaded;
+        };
+
+        const lutRefreshUI = () => {
+            if (!events.functions.has('colorLut.getState')) return;
+            const state = events.invoke('colorLut.getState') as typeof lutState | undefined;
+            if (!state) return;
+            lutState.loaded = state.loaded;
+            lutState.name = state.name;
+            lutState.enabled = state.enabled;
+            lutState.strength = state.strength;
+            lutApplyUI();
+        };
+
+        events.on('colorLut.changed', lutRefreshUI);
+        i18n.onChange(lutApplyUI, lutSection);
+        lutApplyUI();
+
+        const lutFileInput = document.createElement('input');
+        lutFileInput.type = 'file';
+        lutFileInput.accept = '.cube,text/plain';
+        lutFileInput.style.display = 'none';
+        this.dom.appendChild(lutFileInput);
+        lutFileInput.addEventListener('change', async () => {
+            const file = lutFileInput.files?.[0] ?? null;
+            lutFileInput.value = '';
+            if (file) {
+                await events.invoke('colorLut.import', file);
+            }
+        });
+        lutImport.on('click', () => lutFileInput.click());
+        lutExport.on('click', () => events.invoke('colorLut.export'));
+        lutClear.on('click', () => events.invoke('colorLut.clear'));
+        lutToggle.dom.addEventListener('click', () => {
+            if (!lutState.loaded) return;
+            events.fire('colorLut.setEnabled', !lutState.enabled);
+        });
+        lutStrengthSlider.on('change', (value: number) => {
+            events.fire('colorLut.setStrength', value);
+        });
+
         // ---- HSL Color Section (Lightroom-style) ----
 
         const { section: colorSection, content: colorContent } = makeCategorySection('panel.colors.category.color', undefined, () => {
@@ -388,6 +493,7 @@ class ColorPanel extends Container {
         this.append(blendSection);
         this.append(colorSection);
         this.append(curveSection);
+        this.append(lutSection);
 
         // ---- Control Row ----
 

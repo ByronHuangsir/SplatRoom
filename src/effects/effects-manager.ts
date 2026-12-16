@@ -218,6 +218,65 @@ class EffectsManager {
         };
     }
 
+    /**
+     * 恢复工程里保存的特效状态。旧工程没有这一段时保持默认状态；
+     * 数据逐字段校验，避免损坏的 document.json 让 timeline 布局失效。
+     */
+    setState(data: Partial<EffectsState> | null | undefined) {
+        if (!data || typeof data !== 'object') {
+            this.reset();
+            return;
+        }
+
+        const frames = (this.scene.events.invoke('timeline.frames') as number) ?? 180;
+        const maxF = Math.max(0, Math.round(frames) - 1);
+
+        const cleanClip = (which: EffectClipKind, source: unknown): EffectClipState => {
+            const clip = defaultClip();
+            const raw = (source && typeof source === 'object') ? source as Partial<EffectClipState> : {};
+            clip.enabled = raw.enabled === true;
+            clip.easingIn = raw.easingIn !== false;
+            clip.easingOut = raw.easingOut !== false;
+
+            const available = presetsFor(which);
+            const presetId = typeof raw.presetId === 'string' ? raw.presetId : '';
+            clip.presetId = available.some(p => p.id === presetId) ? presetId : clip.presetId;
+
+            const rawStart = Number.isFinite(raw.start) ? Math.round(raw.start as number) : clip.start;
+            const rawEnd = Number.isFinite(raw.end) ? Math.round(raw.end as number) : clip.end;
+            if (which === 'intro') {
+                // 开场图层左端固定 0；右端必须在时间线范围内。
+                clip.start = 0;
+                clip.end = Math.max(1, Math.min(Math.max(1, maxF), rawEnd));
+            } else {
+                // 散场图层右端固定最后一帧。
+                clip.end = maxF;
+                clip.start = Math.max(0, Math.min(Math.max(0, maxF - 1), rawStart));
+                if (clip.start >= clip.end && clip.end > 0) {
+                    clip.start = clip.end - 1;
+                }
+            }
+            return clip;
+        };
+
+        this.state = {
+            intro: cleanClip('intro', data.intro),
+            outro: cleanClip('outro', data.outro)
+        };
+        this.applyAtFrame((this.scene.events.invoke('timeline.frame') as number) ?? 0);
+        this.scene.events.fire('effects.changed');
+    }
+
+    /** 新工程/重新载入前的默认状态。 */
+    reset() {
+        this.state = {
+            intro: defaultClip(),
+            outro: defaultClip()
+        };
+        this.applyAtFrame((this.scene.events.invoke('timeline.frame') as number) ?? 0);
+        this.scene.events.fire('effects.changed');
+    }
+
     /** 单个图层在当前帧的散射贡献（区间外：开场前=1，开场后=0；散场前=0，散场后=1） */
     private clipProgress(clip: EffectClipState, which: EffectClipKind, frame: number): number {
         if (!clip.enabled) return 0;
@@ -347,5 +406,22 @@ export const registerEffectsEvents = (events: Events, getScene: () => Scene | nu
     // 预设列表（供时间线下拉选框；按图层过滤——开场只显示开场预设，散场只显示散场预设）
     events.function('effects.presets', (which?: EffectClipKind) => {
         return (which ? presetsFor(which) : EFFECT_PRESETS).map(p => ({ id: p.id, title: p.title }));
+    });
+
+    // 工程序列化：intro/outro 特效参数是工程状态，必须随 .ssproj 保存。
+    events.function('docSerialize.effects', () => {
+        return manager ? manager.getState() : defaultState;
+    });
+
+    events.function('docDeserialize.effects', (data?: Partial<EffectsState>) => {
+        if (data) {
+            getManager()?.setState(data);
+        }
+    });
+
+    // 打开新工程或清除场景时恢复默认，避免上一个工程的特效参数
+    // 残留到空场景中。
+    events.on('scene.clear', () => {
+        manager?.reset();
     });
 };

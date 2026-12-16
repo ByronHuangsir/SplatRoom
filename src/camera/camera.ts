@@ -31,6 +31,7 @@ import {
 
 import { PointerController } from './controllers';
 import { TweenValue } from './tween-value';
+import { getColorLutRenderState } from '../app/color-lut';
 import { Serializer } from '../core/serializer';
 import { Element, ElementType } from '../scene/element';
 import { Picker } from '../scene/picker';
@@ -626,6 +627,7 @@ class Camera extends Element {
                     // 运动帧同样会写哨兵 alpha，这里直接改成读那个特性的开关即可。
                     // 现在写死 0 = 最终 blit 逐像素纯拷贝，与历史行为一致。
                     const resolveMode = 0 as const;
+                    const lut = getColorLutRenderState(device);
                     return {
                         srcTexture: this.mainTarget.colorBuffer,
                         blitScale: [
@@ -633,7 +635,10 @@ class Camera extends Element {
                             dstHeight > 0 ? this.mainTarget.height / dstHeight : 1
                         ],
                         resolveMode,
-                        srcTexel: [1 / this.mainTarget.width, 1 / this.mainTarget.height]
+                        srcTexel: [1 / this.mainTarget.width, 1 / this.mainTarget.height],
+                        colorLut: lut.texture,
+                        lutEnabled: lut.enabled ? 1 : 0,
+                        lutStrength: lut.strength
                     };
                 }
             });

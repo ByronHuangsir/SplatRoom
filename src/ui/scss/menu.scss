@@ -37,6 +37,31 @@
     flex-grow: 1;
 }
 
+.menu-save {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 50px;
+    flex: 0 0 auto;
+    color: $text-secondary;
+    cursor: pointer;
+
+    svg {
+        width: 16px;
+        height: 16px;
+        display: block;
+        pointer-events: none;
+    }
+
+    &:hover,
+    &:focus-visible {
+        color: $text-primary;
+        background-color: $bcg-dark;
+        outline: none;
+    }
+}
+
 .menu-icon {
     width: 16px;
     height: 16px;

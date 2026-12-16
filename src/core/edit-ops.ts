@@ -89,6 +89,8 @@ class StateOp {
 
 class SelectAllOp extends StateOp {
     name = 'selectAll';
+    /** selection is not serialized; ignore for autosave scheduling */
+    selectionOnly = true;
 
     constructor(splat: Splat) {
         // 作用行在 do() 里数（见 StateOp.captureRanges 的说明）：构造与执行之间可能插进别的 op
@@ -103,6 +105,7 @@ class SelectAllOp extends StateOp {
 
 class SelectNoneOp extends StateOp {
     name = 'selectNone';
+    selectionOnly = true;
 
     constructor(splat: Splat) {
         super(splat, IndexRanges.fromPredicate(0, () => false), State.selected, BitOp.CLEAR);
@@ -116,6 +119,7 @@ class SelectNoneOp extends StateOp {
 
 class SelectInvertOp extends StateOp {
     name = 'selectInvert';
+    selectionOnly = true;
 
     constructor(splat: Splat) {
         super(splat, IndexRanges.fromPredicate(0, () => false), State.selected, BitOp.TOGGLE);
@@ -129,6 +133,7 @@ class SelectInvertOp extends StateOp {
 
 class SelectOp extends StateOp {
     name = 'selectOp';
+    selectionOnly = true;
 
     private sel: Uint8Array | Uint32Array;
 
@@ -248,6 +253,7 @@ class UnhideAllOp extends StateOp {
 // "selected 且没锁"的行，所以必须原样保留。
 class SelectRangeOp implements EditOp {
     name = 'selectRange';
+    selectionOnly = true;
 
     splat: Splat;
 
@@ -617,6 +623,8 @@ type ShapeTransformState = {
 // moves/rotates/resizes a box/sphere selection volume
 class ShapeTransformOp {
     name = 'shapeTransform';
+    /** box/sphere selection volumes are transient interaction state */
+    selectionOnly = true;
     shape: BoxShape | SphereShape;
     oldState: ShapeTransformState;
     newState: ShapeTransformState;
