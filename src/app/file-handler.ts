@@ -905,13 +905,17 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement) 
                 // "Array buffer allocation failed while saving file" 直接甩给用户。
                 // 实测（93 万点 / 48 列 SH）：导出 231MB 时序列化器会出现**一次 209.7MB 的单次分配**
                 // （MemoryFileSystem 的 close 把整份文件拼成一块），所以体积大的导出确实可能顶到上限。
-                const isAllocation = /array buffer allocation failed|allocation failed|out of memory|oom/i.test(message);
+                //
+                // 注意 `oom` 必须是独立单词：旧正则会匹配 "SplatRoom" / "zoom" / "bloom"
+                // 里的子串，把路径、文件名或其它普通错误误报成内存不足。
+                const isAllocation = /\barray\s*buffer allocation failed\b|\ballocation failed\b|\bout of memory\b|\boom\b/i.test(message);
+                console.error(`[scene.write] ${fileType} export failed:`, error);
                 await events.invoke('showPopup', {
                     type: 'error',
                     header: i18n.t('popup.error'),
                     message: preflightRefused ? message :
                         (isAllocation ?
-                            i18n.t('popup.exportOutOfMemory', { size: estimatedOutputGB }) :
+                            `${i18n.t('popup.exportOutOfMemory', { size: estimatedOutputGB })}\n\n[${message}]` :
                             `${message} while saving file`)
                 });
             }
