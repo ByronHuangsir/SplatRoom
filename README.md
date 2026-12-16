@@ -1,13 +1,26 @@
 # SplatRoom
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/version-3.24.14-blue.svg)](https://github.com/ByronHuangsir/SplatRoom)
-[![Electron](https://img.shields.io/badge/Electron-Desktop-47848F.svg?logo=electron&logoColor=white)](https://www.electronjs.org/)
-[![PlayCanvas](https://img.shields.io/badge/PlayCanvas-2.21.3-EF2D5E.svg)](https://playcanvas.com/)
+[![Version](https://img.shields.io/badge/version-4.0.3-blue.svg)](https://github.com/ByronHuangsir/SplatRoom)
+[![PlayCanvas](https://img.shields.io/badge/PlayCanvas-2.24.3-EF2D5E.svg)](https://playcanvas.com/)
+[![Electron](https://img.shields.io/badge/Electron-43.4.0-47848F.svg?logo=electron&logoColor=white)](https://www.electronjs.org/)
 
 > 基于 [PlayCanvas SuperSplat](https://github.com/playcanvas/supersplat) 二次开发，专为 3D 高斯泼溅（Gaussian Splatting）摄影后期工作流打造。
 
-SplatRoom 是一个免费开源的 3D 高斯泼溅检查、编辑、调色和发布工具。它既可以在浏览器中运行，也可以打包为 Windows 桌面应用，无需安装即可使用。
+SplatRoom 是一个免费开源的 3D 高斯泼溅查看、检查、编辑、调色、动画与发布工具。它既可以在现代浏览器中运行，也可以打包为 Windows 便携桌面应用，无需安装即可使用。
+
+**当前版本：V4.0.3** · [完整功能与更新说明](docs/版本功能特点-v4.0.3-2026-12-16.md) · [版本历史](CHANGELOG.md)
+
+---
+
+## V4 更新亮点
+
+- **V4.0.0**：渲染引擎升级到 **PlayCanvas 2.24.3**（对齐 SuperSplat 3.10.2）；重构 WebGPU unified 与 WGSL 着色器；接入流式 SOG 的引擎 octree LOD；选择与显示语义对齐 SuperSplat（模式条、独立 X-Ray、Tint Selection 等）。
+- **V4.0.1**：调色分类默认折叠。
+- **V4.0.2**：修复 WebGPU unified 下选中模型时包围盒偏下、没有包住模型的问题。
+- **V4.0.3**：修复保存错误被误判为“内存不足”的问题，并在提示中显示原始错误，方便定位真实的保存失败原因。
+
+完整详情见 [V4.0.3 功能特点与更新说明](docs/版本功能特点-v4.0.3-2026-12-16.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -15,149 +28,103 @@ SplatRoom 是一个免费开源的 3D 高斯泼溅检查、编辑、调色和发
 
 ### 1. 非破坏性调色系统
 
-完整的专业级调色工作流，原始 PLY 文件始终保持只读，调色参数存储在 `.sscg` 侧车文件（JSON 格式）中。
+完整的专业级调色工作流：原始 PLY 保持只读，调色参数保存在 `.sscg` 侧车文件中，也随 `.ssproj` 工程保存。
 
 - **基础调整**：色调、色温、饱和度、自然饱和度、亮度、对比度、高光、阴影、白场、黑场、透明度（共 11 个滑块）
-- **HSL 逐通道调色**：Lightroom 风格 8 色区（红/橙/黄/绿/青/蓝/紫/品红）× 3 属性（色相/饱和度/明度），共 24 个滑块
-- **A/B 对比开关**：按住对比按钮实时切换调色前后效果
-- **导出烘焙**：导出时自动将调色参数烘焙到输出文件（支持 PLY / Compressed PLY / SOG）
-- **滑块双击重置**：双击任意滑块恢复默认值
-- **吸管白平衡**：点击画面中灰色区域自动校正白平衡
-- **侧车文件自动加载**：打开 PLY 时自动检测同名 `.sscg` 文件
+- **HSL 逐通道调色**：8 个色区（红 / 橙 / 黄 / 绿 / 青 / 蓝 / 紫 / 品红）× 3 属性（色相 / 饱和度 / 明度）
+- **曲线调色**：RGB 主曲线与分通道曲线
+- **A/B 对比开关**、**吸管白平衡**、**滑块双击重置**
+- **导出烘焙**：导出时自动把调色结果写入输出文件
+- **侧车文件**：`<文件名>.ply.sscg`，打开 PLY 时自动检测同名侧车
+- **分类折叠**：调色分类可折叠，V4.0.1 起默认折叠
 
-### 2. 去浮云工具
+### 2. 选择与显示（V4 对齐 SuperSplat）
 
-智能检测并移除 3D 高斯泼溅数据中的浮云噪点（孤立、半透明的高斯点）。
+- **顶部模式条**：中心 / 圆环切换、标记（Markers）开关、X-Ray（射线）独立开关
+- **默认显示**：Markers 关；选中高斯使用黄色 Tint Selection 填充；Outline Selection 可独立开启
+- **X-Ray 默认开启**（穿透全深度）；关闭后只选可见表面
+- **长按选项菜单**：
+  - 长按 Center：中心点大小、Splat Colors
+  - 长按 Rings：环宽、Splat Colors
+  - 长按 Markers：Markers Only、Tint Selection、Outline Selection
+- **选择工具**：矩形、套索、多边形、笔刷、球刷、盒选、球选、洪水填充、吸管等
+- **三轴选区边界控制**（深度 / 左右 / 上下）继续保留；footprint 模式下用于收窄当前足迹集合
+- **GPU id 拾取**：V4 修复了环模式近处淡高斯漏选、拾取后未选中高斯变色等问题
 
-- **快速模式**：基于透明度 + 体积两个参数快速检测
-- **精细模式**：额外支持隔离半径 + 距离参数，精细控制检测范围
-- **实时预览**：检测到的浮云以红色高亮显示
-- **浮云预览**：一键预览选中范围的浮云效果
+### 3. 编辑、测量与局部形变
 
-### 3. 修补工具（Heal / Inpaint）
+- 移动 / 旋转 / 缩放；局部 / 全局坐标系切换
+- 删除、隐藏、锁定；显示已删除点并支持右键还原
+- 撤销 / 重做、复制 / 剪切 / 粘贴
+- **裁剪盒（Crop Box）**：box / cylinder / sphere 三种形态，可在导出时裁掉盒外高斯
+- **去浮云**：快速 / 精细模式，基于透明度、体积、隔离半径等判据检测孤立高斯
+- **弯曲形变（Bend）**：沿细柄生成控制环与锚点，拖动即可局部弯曲；支持路径文件、撤销 / 重做和导出
+- **测量**：距离、周长、面积、比例尺
+- **方向**：三点定平面、对齐网格
+- **智能聚焦**：按高斯密度计算聚焦区域，而不是简单使用几何中心
 
-基于 KNN（K-近邻）混合算法，用周围正常高斯点填充被删除区域的颜色和属性。
+### 4. 摄像机、时间线、音频与视频
 
-- 支持球体选区范围限定
-- 抖动采样避免重复纹理
-- 支持 Undo / Redo
+- **摄像机面板**：轨道 / 飞行模式、航向与俯仰、FOV、惯性滑行、自动旋转与速度
+- **相机路径动画**：关键帧、贝塞尔控制柄、弧长重参数化、逐段匀速、画中画（PiP）预览
+- **时间线**：相机关键帧轨道、开场 / 散场特效轨道、人声 / 音乐两条音频轨
+- **音频**：导入音频文件、人声录制、波形显示、移动 / 裁剪 / 淡入淡出
+- **视频导出**：MP4 / WebM / MOV / MKV（可用编码器取决于浏览器），会把时间线音频混入视频
+- **图片导出**：PNG / JPEG / WebP；支持当前视角、关键帧、旋转台等渲染方式
 
-### 4. 摄像机面板
+### 5. 时间线粒子特效
 
-专业级摄像机控制面板，支持精确角度操作。
+- 开场（intro）与散场（outro）两个独立特效图层，可单独开关、调整区间和缓入 / 缓出
+- 内置预设：粒子化（默认）、波纹开场、飘散散场
+- 使用每个高斯稳定的随机种子；在 WebGL2 与 WebGPU 两条渲染通路上保持一致
+- 可与相机动画配合，制作粒子聚合开场 / 粒子散场结尾
 
-- **航向轴 + 俯仰轴**双轴控制：箭头按钮 15° 步进，数值框可拖拽（普通 1° 步长，Ctrl 0.05° 步长）
-- **视野角（FOV）**滑块
-- **惯性滑行**：松开鼠标后相机保持惯性动量并逐渐减速
-- **摄像机路径调整**：可视化贝塞尔曲线路径，关键帧拖拽编辑
-- **运镜模式**：线性 / 平滑切换
-- **运镜速度**：路径动画播放速度
-- **自动旋转**：三态拨杆（环绕 / 关闭 / 环视），手动操作自动暂停后恢复
-- **旋转速度**滑块
-- **屏幕角度刻度 overlay**：拖拽数值时底部显示 30° 范围刻度尺
+### 6. 大模型与双渲染通路
 
-### 5. 时间线动画系统
+- **双渲染通路**：WebGPU unified（GPU 同帧排序，默认）与 WebGL2 主线（兼容回退）
+- **引擎升级**：PlayCanvas 2.24.3，对齐 SuperSplat 3.10.2 的渲染管线
+- **引擎 octree LOD**：流式 SOG 在 WebGPU unified 下由引擎流式加载 LOD；编辑 / 选区 / 导出时自动回退到基础数据
+- **大模型链路**：PLY 单遍导入、导入 worker、导入离群点剔除、运行时 LOD 代理、状态位脏区间上传
+- 面向亿级高斯场景；实际表现取决于硬件、显存与模型结构
 
-基于关键帧的摄像机动画编辑系统。
+### 7. 导入、导出、工程与发布
 
-- **双轨道**：摄像机轨道 + 颜色轨道
-- **贝塞尔曲线**：支持可拖拽的控制柄调整曲率
-- **弧长重参数化**：逐段匀速，确保摄像机沿路径匀速运动
-- **画中画（PiP）预览**：可拖动浮动小窗，实时预览动画中当前帧画面
-- **右键菜单**：时间轴上右键添加/删除关键帧
+- **导入**：PLY（含压缩 PLY）、SPLAT、KSplat、SOG（含流式 LOD）、SPZ、LCC / LCC2、`.ssproj`
+- **导出模型**：PLY、压缩 PLY、SPLAT、SOG、SPZ v3 / v4
+- **查看器导出**：Viewer HTML 单文件、Viewer ZIP 包
+- **工程文件**：`.ssproj` 保存 / 打开，包含场景、相机、轨道与多个 splat
+- **调色侧车**：`.sscg` 保存 / 加载
+- **发布**：可发布到 PlayCanvas（需要登录 PlayCanvas 账号）
 
-### 6. 视频导出
+### 8. 多模型与独立工具
 
-支持将摄像机路径动画导出为视频。
+- 多模型编组（Group / Link）：联合旋转、跨模型全局深度排序、合并为新模型
+- **对比工具**（`?mode=compare`）：两个模型的并列查看、对齐与属性分析
+- **合并工具**（`?mode=merge`）：多模型加载、对齐与合并导出
+- **格式工厂**（`?mode=splatfactory`）：批量格式转换
 
-- **路径动画视频**：沿时间线关键帧路径生成视频
-- **旋转台视频**：360° 环绕场景生成视频
-- **poseOverride 技术**：绕过轨道相机系统，直接设置相机位姿，消除往返误差
-- **首帧强制关键帧**：解决解码器起始帧错误
+### 9. 桌面端与交互
 
-### 7. 多模型拼接 Group / Link
+- Electron 43.4.0 Windows 便携版，无需安装
+- 清屏 / 全屏视图、视图立方体、模式条长按菜单
+- 调色分类折叠与紧凑面板
+- **手柄模式**：Xbox / PlayStation、FPS 漫游 / 无人机遥控、速度档位、FOV、截屏与录制、可重绑按键
+- 支持 9 种界面语言
 
-支持多个高斯泼溅模型的组合编辑。
+---
 
-- **Ctrl+Click 多选**：在场景面板中多选模型
-- **链锁绑定**：将多个模型编为一组，相机绕联合中心旋转
-- **GroupRenderer**：组激活时合并所有高斯点到统一 GSplat 实体，实现跨模型全局深度排序
-- **合并为新模型**：将编组的多个模型烘焙合并为单一 PLY 文件
-- **单体编辑**：编组状态下仍可选中并变换单个模型
+## 格式支持
 
-### 8. 还原已删除高斯点
-
-删除操作不再永久丢失，可随时还原。
-
-- **showDeleted 开关**：每个模型可切换显示已删除的高斯点
-- **右键还原**：选中已删除点后，右键菜单"还原已删除"即可取消删除
-
-### 9. 智能聚焦
-
-打开模型时自动计算高斯点密集区域中心，相机聚焦到密集区域而非几何中心。
-
-- 密度加权中心点计算
-- 焦距设为密集区域中心到边缘的中间距离
-- `F` 键快速聚焦选中模型
-
-### 10. 右键菜单与快捷键
-
-- **右键菜单**：复制 / 剪切 / 粘贴、视角预设（正面/顶面/侧面等）
-- **Ctrl+C / X / V**：高斯点复制 / 剪切 / 粘贴
-- **NumPad 快捷键**：5=正面, 2=底面, 1=正面, 3=侧面, 7=顶面, 0=重置
-
-### 11. SOG 大文件导出
-
-针对超大高斯泼溅数据（60M+ 高斯点）的 SOG 导出优化。
-
-- **分条 WebP 编码**：当纹理 >64MB 时自动拆分为水平条带分别编码
-- 自定义容器格式（魔数 + 宽高 + 条带数 + 各条带 WebP 数据）
-- 兼容标准 WebP（<64MB 纹理使用标准编码）
-
-### 12. Electron 桌面版
-
-可打包为 Windows 便携版 exe，无需安装，双击即用。
-
-```sh
-npm run dist:win
-```
-
-输出文件：`release/SplatRoom-2.2.0.exe`
-
-### 13. 独立工具模块
-
-以独立窗口模式运行的专业工具：
-
-- **对比工具**（`?mode=compare`）：两个高斯模型的对齐、分屏对比与 24 属性直方图分析
-- **合并工具**（`?mode=merge`）：多个模型的加载、对齐与合并导出
-- **格式工厂**（`?mode=splatfactory`）：批量 PLY/SOG 格式转换
-
-### 14. 表面修整工具
-
-- **平面修整（Planar Fix）**：基准面贴平 + 压平突起高斯
-- **表面平整（Surface Refine）**：边缘平滑、游离散点清除、二级精修
-- **裁剪盒（Crop Box）**：box / cylinder / sphere 三种形态，导出平整切面
-
-### 15. 手柄模式（Gamepad）
-
-支持 Xbox / PlayStation 协议手柄，点击右工具栏「手柄」按钮启用。
-
-- **双操控模式**：FPS 漫游（左摇杆移动 + 右摇杆环视）/ 无人机遥控（左手油门航向 + 右手俯仰横滚）
-- **速度系统**：5 档速度 + LB 冲刺（×2）/ RB 慢速（×0.3）
-- **FOV 调节**：十字键左右按住连续调整视场角
-- **出生点与锁高**：设点 / 回点 / 高度锁定
-- **截屏与录制**：Back 截屏 PNG，Start 录制 WebM
-- **完全可重绑**：24 个动作（含聚焦、沉浸浏览、orbit/fly 切换、预设视角）均可自定义，Xbox / PlayStation 一键预设，设置经 localStorage 持久化
-- **控制菜单**：按 X 唤出底部菜单（模式切换 / 状态栏 / 自动隐藏）；LS / F2 打开设置面板
-
-> 默认键位：A=聚焦、B=全屏、X=菜单、Y=锁高、LB/RB=冲刺/慢速、LT/RT=升降、十字键=档位+FOV、Back=截屏、Start=录制、Home=回出生点。
-
-### 16. 大模型性能与渲染正确性（3.x 主线）
-
-- **双渲染通路**：WebGL2 主线 + WebGPU unified 通路（GPU 同帧排序，默认）
-- **排序根治**：深度键 IEEE754 保序 u32 映射，顶视图错序彻底消除
-- **大模型全链路**：PLY 单遍导入、导入离群点剔除、运动期降级（贡献剔除 + 分辨率阶梯 + LOD 代理层）、状态位脏 span 上传；**1 亿高斯可打开**
-- **环模式选择基于视觉**：单击/框选都以真 2σ 投影椭圆判定，与渲染画出的环逐像素同源
+| 方向 | 支持的格式 |
+|---|---|
+| 导入模型 | PLY、压缩 PLY、SPLAT、KSplat、SOG（单文件与流式 LOD）、SPZ、LCC / LCC2 |
+| 导入工程 | `.ssproj` |
+| 导入调色 | `.sscg` 侧车文件 |
+| 导出模型 | PLY、压缩 PLY、SPLAT、SOG、SPZ v3、SPZ v4 |
+| 导出查看器 | Viewer HTML、Viewer ZIP |
+| 导出图片 | PNG、JPEG、WebP |
+| 导出视频 | MP4、WebM、MOV、MKV（编码器取决于浏览器） |
+| 工程保存 | `.ssproj` |
 
 ---
 
@@ -172,8 +139,8 @@ npm run dist:win
 
 ```sh
 # 1. 克隆仓库
-git clone https://github.com/photographer-huangsir/splatroom.git
-cd splatroom
+git clone https://github.com/ByronHuangsir/SplatRoom.git
+cd SplatRoom
 
 # 2. 安装依赖（postinstall 自动应用 node_modules 补丁）
 npm install
@@ -182,14 +149,16 @@ npm install
 npm run develop
 ```
 
-浏览器打开 `http://localhost:3000`，修改源码后自动重建，刷新浏览器即可看到变更。
+浏览器打开 `http://localhost:3000`。
 
 ### 代码质量检查
 
 ```sh
-npm run lint          # ESLint（含 ESLint 10 兼容补丁）
-npm run lint:locales  # 国际化 key 一致性检查
-npx tsc --noEmit      # TypeScript 类型检查
+npm run check        # 类型检查 + ESLint + 语言包检查 + 审计
+npm run typecheck
+npm run lint
+npm run lint:locales
+npm run audit
 ```
 
 ### 构建
@@ -198,9 +167,11 @@ npx tsc --noEmit      # TypeScript 类型检查
 # 构建生产版本到 dist/
 npm run build
 
-# 打包 Windows 桌面版（便携 exe，需要系统 PATH 中有 npm）
+# 打包 Windows 桌面版（便携 exe）
 npm run dist:win
 ```
+
+输出文件：`release/SplatRoom-<version>.exe`。
 
 ### Electron 桌面版运行
 
@@ -214,10 +185,9 @@ npm run dist:win
 
 ### 国内网络加速（可选）
 
-electron 二进制与打包工具默认从 GitHub 下载，国内网络可能超时，建议设置镜像：
+Electron 二进制与打包工具默认从 GitHub 下载，国内网络可能超时：
 
-```sh
-# Windows PowerShell
+```powershell
 $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
 ```
@@ -226,92 +196,78 @@ $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-
 
 ## 使用指南
 
-详细的用户指南请参阅 [docs/index.md](docs/index.md)。
+详细操作步骤请参阅 [用户指南](docs/index.md)。
 
-### 调色工作流
+V4 各专项的设计与验证记录：
 
-1. 拖入 PLY 文件加载高斯泼溅模型
-2. 在左侧调色面板调整基础参数（色调、色温、饱和度等）
-3. 切换到 HSL 标签页进行逐通道精细调色
-4. 按住 A/B 对比按钮查看调色前后对比
-5. 通过 `Scene > Save Color Grade` 保存 `.sscg` 侧车文件
-6. 通过 `Scene > Export` 导出烘焙后的模型
-
-### 去浮云工作流
-
-1. 在左侧去浮云面板选择"快速"或"精细"模式
-2. 调整检测参数（透明度阈值、体积阈值等）
-3. 点击"浮云预览"查看检测到的浮云
-4. 确认后点击删除
-
-### 摄像机路径动画
-
-1. 打开摄像机面板，开启"摄像机路径调整"
-2. 在 3D 视图中调整相机位置，点击"添加关键帧"
-3. 在时间线面板拖拽关键帧调整时间点
-4. 拖拽贝塞尔控制柄调整路径曲率
-5. 设置运镜速度
-6. 通过渲染菜单导出视频
+- [V4 引擎 octree LOD 接入](docs/V4-引擎octree-LOD接入-2026-12-15.md)
+- [V4 模式条与 X-Ray 选择语义](docs/V4-模式条与X-Ray-2026-12-15.md)
+- [V4 选区显示对齐 SuperSplat](docs/V4-选区显示对齐SuperSplat-2026-12-15.md)
+- [V4 回归验证](docs/V4-回归验证-2026-12-14.md)
 
 ---
 
 ## 本地化
 
-支持 9 种语言：英文（en）、简体中文（zh-CN）、德语（de）、西班牙语（es）、法语（fr）、日语（ja）、韩语（ko）、巴西葡萄牙语（pt-BR）、俄语（ru）。
+支持 9 种语言：英语（en）、简体中文（zh-CN）、德语（de）、西班牙语（es）、法语（fr）、日语（ja）、韩语（ko）、巴西葡萄牙语（pt-BR）、俄语（ru）。
 
 ### 添加新语言
 
-1. 在 `static/locales/` 目录添加 `<locale>.json` 文件（与 `en.json` 保持相同 key 集合与顺序）
-2. 在 `src/ui/localization.ts` 中注册新语言
+1. 在 `static/locales/` 添加 `<locale>.json`（与 `en.json` 保持相同 key 集合与顺序）
+2. 在 `src/ui/localization.ts` 注册新语言
 3. 运行 `npm run lint:locales` 校验 key 一致性
 
 > 若某语言落后于 `en.json`，可用 `node scripts/backfill-locales.mjs <locale>` 以英文原文占位回填缺失 key，再人工翻译。
-
-### 测试翻译
-
-```
-http://localhost:3000/?lng=<locale>
-```
 
 ---
 
 ## 技术架构
 
 | 组件 | 技术 |
-|------|------|
-| 渲染引擎 | PlayCanvas 2.21.3 |
-| UI 框架 | PCUI 6.1.4 |
-| 构建工具 | Rollup 4 |
-| 桌面打包 | Electron 43 + Electron Builder 26 |
-| 语言 | TypeScript 6 |
-| 样式 | SCSS |
+|---|---|
+| 渲染引擎 | PlayCanvas 2.24.3（安装期打补丁） |
+| UI 框架 | @playcanvas/pcui 6.1.4 |
+| 导入 / 导出 | @playcanvas/splat-transform 3.4.x |
+| 构建工具 | Rollup |
+| 桌面打包 | Electron 43.4.0 + electron-builder 26.15.3 |
+| 语言 | TypeScript 6.0.3 |
 | 国际化 | i18next |
+| 许可 | MIT |
 
-### 关键模块
+### 项目结构
 
-- `src/color-panel.ts` — 调色面板 UI（基础 + HSL）
-- `src/color-grade-file.ts` — SSCP 侧车文件序列化（v4）
-- `src/shaders/splat-shader.ts` — GPU 调色 Shader
-- `src/floater-removal.ts` — 去浮云检测引擎
-- `src/heal-inpaint.ts` — 修补填充算法
-- `src/heal-tool.ts` — 修补交互工具
-- `src/ui/camera-panel.ts` — 摄像机控制面板
-- `src/camera.ts` — 相机系统（预设视角、poseOverride）
-- `src/controllers.ts` — 控制器（惯性、自动旋转）
-- `src/timeline-panel.ts` — 时间线动画面板
-- `src/camera-trajectory.ts` — 摄像机轨迹采样
-- `src/camera-preview.ts` — PiP 画中画异步渲染
-- `src/group-renderer.ts` — 多模型全局排序渲染器
-- `src/render.ts` — 视频导出渲染管线
-- `src/ui/context-menu.ts` — 右键菜单组件
-- `src/ui/heal-panel.ts` — 修补面板 UI
-- `src/ui/floater-panel.ts` — 去浮云面板 UI
+- `src/app/` — 导入 / 导出、工程文档、编辑与渲染入口
+- `src/splat/` — Splat 数据、状态、序列化、unified 材质
+- `src/shaders/` — WebGL2 / WebGPU / unified 着色器
+- `src/scene/` — 场景、拾取、裁剪盒与元素管理
+- `src/timeline/`、`src/audio/`、`src/effects/` — 时间线、音频与粒子特效
+- `src/camera/`、`src/animation/` — 相机、轨迹与动画
+- `src/lod/` — 运行时 LOD 与引擎 octree 接入
+- `src/tools/` — 选择、裁剪、测量、弯曲等工具
+- `src/compare/`、`src/merge/`、`src/splatfactory/` — 独立工具
+- `src/gamepad/` — 手柄支持
+- `src/io/` — 浏览器文件系统、读写器与 Blob 写出
+- `src/workers/` — 导入、选择、表面处理等 Worker
+- `src/ui/` — 界面组件与样式
+- `scripts/apply-patches.js` — 安装期应用 PlayCanvas 补丁
+- `docs/` — 开发记录、用户指南、验证脚本与专项文档
+
+---
+
+## 已知边界与说明
+
+- **引擎 octree LOD 有使用范围**：只服务 WebGPU unified 下的未编辑、无选区、流式 SOG 原始模型；选区、编辑或导出时会自动切回基础数据或 V3 代理层。WebGL2 使用 SplatRoom 自己的 LOD 代理层。
+- **部分实验工具入口隐藏**：修补（Heal）、地面 / 水域平整、表面平整三个 UI 入口在 V4.0.0 起隐藏；实现仍保留在代码库中。
+- **时间线音频与 intro / outro 粒子特效配置目前是会话级状态**：音频 clips 和粒子特效参数尚未纳入 `.ssproj` 工程序列化；成片请在当前会话完成视频导出。
+- **大模型 / 大文件导出受浏览器内存限制**：超大 PLY 或工程文件保存仍需要足够的浏览器可用内存；V4.0.3 已修复错误提示误判，并会显示真实错误。
+- **视频编码能力取决于浏览器**：容器、编码器与最大分辨率由浏览器和硬件环境决定。
 
 ---
 
 ## 版本历史
 
-详见 [CHANGELOG.md](CHANGELOG.md)。
+- 完整历史见 [CHANGELOG.md](CHANGELOG.md)
+- 当前版本说明见 [V4.0.3 功能特点与更新说明](docs/版本功能特点-v4.0.3-2026-12-16.md)
 
 ---
 
@@ -332,7 +288,7 @@ MIT License — 详见 [LICENSE](LICENSE)
 ## 致谢
 
 - [PlayCanvas](https://playcanvas.com/) — 原始 SuperSplat 项目
-- [PlayCanvas Engine](https://github.com/playcanvas/engine) — WebGL 渲染引擎
+- [PlayCanvas Engine](https://github.com/playcanvas/engine) — WebGL / WebGPU 渲染引擎
 - [PCUI](https://github.com/playcanvas/pcui) — UI 组件库
 - 所有为开源社区贡献的开发者
 
@@ -340,6 +296,7 @@ MIT License — 详见 [LICENSE](LICENSE)
 
 ## 相关链接
 
+- [SplatRoom GitHub](https://github.com/ByronHuangsir/SplatRoom)
 - [原始 SuperSplat](https://github.com/playcanvas/supersplat)
 - [PlayCanvas 官网](https://playcanvas.com/)
 - [Gaussian Splatting 论文](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/)

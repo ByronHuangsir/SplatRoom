@@ -8,6 +8,43 @@ SplatRoom 基于 [PlayCanvas SuperSplat](https://github.com/playcanvas/superspla
 
 ---
 
+## [4.0.3] - 2026-12-16
+
+### 修复
+- 保存 / 导出失败提示误判：旧逻辑会把任何包含 `oom` 的错误信息（例如路径或文件名里的 `SplatRoom`、`room`、`zoom`）识别成内存不足；现在只匹配真正的内存分配失败或独立 `OOM`
+- 内存不足提示中附带原始错误信息；导出失败时在控制台记录完整异常
+- 新增保存错误分类回归测试
+
+## [4.0.2] - 2026-12-16
+
+### 修复
+- 修复 WebGPU unified 通路中，选中模型后包围盒偏下、没有包住模型的问题：`worldBoundStorage` 不再与 `localBoundStorage` 共用对象，避免本地包围盒被世界变换写回
+- 新增模型边界包围盒回归测试
+
+## [4.0.1] - 2026-12-15
+
+### 变更
+- 调色分类默认折叠
+
+## [4.0.0] - 2026-12-15
+
+### 升级
+- PlayCanvas 2.21.3 → 2.24.3（对齐 SuperSplat 3.10.2），补丁重锚并完成 API / 着色器迁移
+- 引擎 octree LOD 接入：流式 SOG 在 WebGPU unified 下由引擎流式加载；选区、编辑或导出时自动回退基础数据
+- 显式配置引擎 `splatBudget`，适配 2.24.3 的大场景预算行为
+
+### 新增
+- 顶部模式条：中心 / 圆环切换、标记（Markers）、X-Ray（射线）独立开关；长按打开各模式显示选项
+- 选择显示对齐 SuperSplat：默认黄色 Tint Selection、Markers 默认关闭、Outline Selection 可选，保留 SplatRoom 三轴选区边界控制
+- 调色分类可折叠与应用按钮缩小；新增清屏 / 全屏按钮；模式条增加长按提示
+- 补充导出格式与导出弹窗回归验证：PLY、压缩 PLY、SPLAT、SOG、SPZ v3 / v4、Viewer HTML、Viewer ZIP
+
+### 修复
+- 修复 WebGPU 主线 0% 渲染、GLSL 主线 `projMat11` 缺失、stochastic 模式编译问题
+- 选择与拾取对齐 SuperSplat：GPU id 拾取与状态过滤修正，修复环模式近处淡高斯漏选
+- 修复 GPU 拾取后未选中高斯整片变色（共享投影缓存被 pick 布局覆盖）
+- 隐藏修补（Heal）、地面 / 水域平整、表面平整三个 UI 入口（实现保留）
+
 ## [3.24.14] - 2026-10-24
 
 ### 修复
