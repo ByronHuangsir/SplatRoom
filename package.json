@@ -1,6 +1,6 @@
 {
     "name": "splatroom",
-    "version": "4.0.5",
+    "version": "4.0.6",
     "author": "摄影师黄Sir <1924705842@qq.com>",
     "homepage": "https://github.com/ByronHuangsir/SplatRoom",
     "description": "3D Gaussian Splat Editor - 调色与后期工作流",
@@ -46,6 +46,8 @@
         "verify:export-ui": "node docs/verify/verify-export-ui.cjs http://localhost:3100/?gpu=webgpu",
         "verify:bound": "node docs/verify/verify-bound-box.cjs http://localhost:3100/?gpu=webgpu",
         "verify:save-error": "node docs/verify/verify-save-error.cjs http://localhost:3100/?gpu=webgpu",
+        "verify:autosave-toggle": "node docs/verify/verify-autosave-toggle.cjs http://localhost:3100/?gpu=webgpu",
+        "verify:selection-history": "node docs/verify/verify-selection-history.cjs http://localhost:3100/?gpu=webgpu",
         "verify:overlay": "node docs/verify/verify-overlay-missing-order-texture.cjs http://localhost:3100/",
         "verify:motion-removed": "node docs/verify/verify-motion-render-removed.cjs http://localhost:3100/",
         "verify:crop-export": "node docs/verify/verify-crop-export-state.cjs http://localhost:3100/",
