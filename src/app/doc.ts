@@ -69,7 +69,10 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     // an open .ssproj handle we write back to it; unsaved projects use an OPFS
     // default autosave file that can be recovered on the next launch.
     const AUTOSAVE_DEBOUNCE_MS = 2000;
-    const AUTOSAVE_MAX_DELAY_MS = 15000;
+    // Upper bound for the measured-save-duration backoff. The idle delay is
+    // adaptive: the larger / slower the project, the longer the user must be
+    // idle before the next autosave starts.
+    const AUTOSAVE_MAX_IDLE_MS = 120000;
     const AUTOSAVE_DIR = 'autosave';
     const AUTOSAVE_FILE = 'default.ssproj';
 
@@ -78,6 +81,9 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     let lastAutosaveRevision = 0;
     let autosavePendingSince = 0;
     let autosaveTimer: number | null = null;
+    let autosaveRunning = false;
+    let lastSaveDurationMs = 0;
+    let busyOperations = 0;
     let autosaveCheckDone = false;
     let saveTail: Promise<void> = Promise.resolve();
 
@@ -101,6 +107,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
         autosaveRevision = 0;
         lastAutosaveRevision = 0;
         autosavePendingSince = 0;
+        lastSaveDurationMs = 0;
     };
 
     const getAutosaveRoot = async (): Promise<FileSystemDirectoryHandle | null> => {
@@ -374,6 +381,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     // 导致 Electron 关闭确认被绕过、未保存修改静默丢失。因此仅在成功时
     // 才允许调用方触发 doc.saved。
     const saveDocument = async (options: { stream?: FileSystemWritableFileStream, filename?: string, silent?: boolean }): Promise<boolean> => {
+        const saveStartedAt = performance.now();
         const silent = options.silent === true;
         if (!silent) {
             events.fire('startSpinner');
@@ -493,24 +501,54 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             if (!silent) {
                 events.fire('stopSpinner');
             }
+            // Feeds the adaptive autosave idle delay (and is intentionally
+            // shared by manual saves too).
+            lastSaveDurationMs = performance.now() - saveStartedAt;
         }
     };
 
     // ---- Autosave scheduling ----
 
+    const getAutosaveIdleMs = () => {
+        const splats = events.invoke('scene.allSplats') as Splat[];
+        let rows = 0;
+        if (Array.isArray(splats)) {
+            for (const splat of splats) {
+                rows += splat?.splatData?.numSplats ?? 0;
+            }
+        }
+
+        // Base idle delay scales with the amount of serializable geometry.
+        // Metadata, audio and LUT are small compared with the splat payload.
+        let base = AUTOSAVE_DEBOUNCE_MS;
+        if (rows > 10_000_000) base = 60000;
+        else if (rows > 3_000_000) base = 30000;
+        else if (rows > 1_000_000) base = 15000;
+        else if (rows > 500_000) base = 8000;
+        else if (rows > 250_000) base = 5000;
+
+        // Save once per idle phase; when saving is expensive, require an idle
+        // period at least twice as long as the previous save so slow machines
+        // do not spend most of their time re-saving.
+        const measured = lastSaveDurationMs > 0 ?
+            Math.min(AUTOSAVE_MAX_IDLE_MS, lastSaveDurationMs * 2) : 0;
+        return Math.max(base, measured);
+    };
+
     const scheduleAutosave = () => {
         if (isLoading) return;
-        const now = performance.now();
         if (autosavePendingSince === 0) {
-            autosavePendingSince = now;
+            autosavePendingSince = performance.now();
         }
         clearAutosaveTimer();
-        const elapsed = now - autosavePendingSince;
-        const wait = Math.max(0, Math.min(AUTOSAVE_DEBOUNCE_MS, AUTOSAVE_MAX_DELAY_MS - elapsed));
+        if (autosaveRunning) return;
+
+        // Do not force a save during a long uninterrupted interaction. Idle
+        // debounce is what defines the cadence (no mid-drag heavy writes).
         autosaveTimer = window.setTimeout(() => {
             autosaveTimer = null;
             void runAutosave();
-        }, wait);
+        }, getAutosaveIdleMs());
     };
 
     const noteDocumentChange = () => {
@@ -525,63 +563,74 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             autosavePendingSince = 0;
             return;
         }
+        // Camera inertia/orbit and timeline playback make a multi-second save
+        // especially noticeable; wait until they stop.
+        if (busyOperations > 0 || scene.camera.userDragging || (events.invoke('timeline.playing') as boolean)) {
+            scheduleAutosave();
+            return;
+        }
 
         let saved = false;
         let wroteCurrentFile = false;
         let savedRevision = autosaveRevision;
 
-        await withSaveLock(async () => {
-            if (isLoading) return;
-            if (autosaveRevision === lastAutosaveRevision) {
-                autosavePendingSince = 0;
-                return;
-            }
-
-            savedRevision = autosaveRevision;
-            const current = documentFileHandle;
-
-            if (current) {
-                let writable = true;
-                if (typeof current.queryPermission === 'function') {
-                    try {
-                        writable = (await current.queryPermission({ mode: 'readwrite' })) === 'granted';
-                    } catch {
-                        writable = false;
-                    }
+        autosaveRunning = true;
+        try {
+            await withSaveLock(async () => {
+                if (isLoading) return;
+                if (autosaveRevision === lastAutosaveRevision) {
+                    autosavePendingSince = 0;
+                    return;
                 }
-                if (writable) {
-                    try {
-                        const stream = await current.createWritable();
-                        const ok = await saveDocument({ stream, silent: true });
-                        if (ok) {
-                            saved = true;
-                            wroteCurrentFile = true;
+
+                savedRevision = autosaveRevision;
+                const current = documentFileHandle;
+
+                if (current) {
+                    let writable = true;
+                    if (typeof current.queryPermission === 'function') {
+                        try {
+                            writable = (await current.queryPermission({ mode: 'readwrite' })) === 'granted';
+                        } catch {
+                            writable = false;
                         }
-                    } catch (error) {
-                        console.warn('[doc.autosave] current project write failed, falling back to local autosave:', error);
                     }
-                }
-            }
-
-            if (!saved) {
-                const handle = await getAutosaveFileHandle(true);
-                if (handle) {
-                    try {
-                        const stream = await handle.createWritable();
-                        const ok = await saveDocument({ stream, silent: true });
-                        if (ok) {
-                            saved = true;
+                    if (writable) {
+                        try {
+                            const stream = await current.createWritable();
+                            const ok = await saveDocument({ stream, silent: true });
+                            if (ok) {
+                                saved = true;
+                                wroteCurrentFile = true;
+                            }
+                        } catch (error) {
+                            console.warn('[doc.autosave] current project write failed, falling back to local autosave:', error);
                         }
-                    } catch (error) {
-                        console.warn('[doc.autosave] default local autosave write failed:', error);
                     }
                 }
-            }
 
-            if (saved) {
-                lastAutosaveRevision = Math.max(lastAutosaveRevision, savedRevision);
-            }
-        });
+                if (!saved) {
+                    const handle = await getAutosaveFileHandle(true);
+                    if (handle) {
+                        try {
+                            const stream = await handle.createWritable();
+                            const ok = await saveDocument({ stream, silent: true });
+                            if (ok) {
+                                saved = true;
+                            }
+                        } catch (error) {
+                            console.warn('[doc.autosave] default local autosave write failed:', error);
+                        }
+                    }
+                }
+
+                if (saved) {
+                    lastAutosaveRevision = Math.max(lastAutosaveRevision, savedRevision);
+                }
+            });
+        } finally {
+            autosaveRunning = false;
+        }
 
         if (!saved) {
             // Don't spin forever on a permanently unavailable storage backend;
@@ -910,6 +959,12 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     // Every meaningful project change schedules a quiet autosave. Selection
     // operations are not serialized (selection state is intentionally not
     // kept in .ssproj), so they do not create needless archive writes.
+    events.on('startSpinner', () => {
+        busyOperations++;
+    });
+    events.on('stopSpinner', () => {
+        busyOperations = Math.max(0, busyOperations - 1);
+    });
     events.on('edit.apply', (op: any) => {
         if (documentAffectsAutosave(op)) {
             noteDocumentChange();

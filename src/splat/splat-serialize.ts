@@ -535,10 +535,19 @@ class SingleSplat {
 // SH_REST_COUNTS; that constant isn't exported from the package root).
 const SH_REST_COUNTS: Record<number, number> = { 0: 0, 1: 9, 2: 24, 3: 45 };
 
-// Gaussians per chunk when streaming a scene to splat-transform. Chosen to
-// bound the transient working set (input layer buffers + writer output buffer)
-// rather than scale with the whole scene.
-const EXPORT_CHUNK_SIZE = 256 * 1024;
+// Gaussians per chunk when streaming a scene to splat-transform. This bounds
+// the transient working set and the amount of synchronous main-thread work per
+// chunk. Measured on a 1M / 236 MB synthetic model: 256k rows caused ~1.5 s
+// main-thread stalls, while 4k rows kept the longest stall under ~30 ms with
+// only ~4% extra total save time. Probes can override it via
+// `window.__SPLATROOM_EXPORT_CHUNK_SIZE__`.
+const DEFAULT_EXPORT_CHUNK_SIZE = 4 * 1024;
+const EXPORT_CHUNK_SIZE = (() => {
+    const forced = Number((globalThis as any).__SPLATROOM_EXPORT_CHUNK_SIZE__ ?? 0);
+    return Number.isFinite(forced) && forced >= 4096 && forced <= 1024 * 1024 ?
+        Math.floor(forced) :
+        DEFAULT_EXPORT_CHUNK_SIZE;
+})();
 
 // Build the canonical per-layer byte layout splat-transform expects. The
 // interleaved packing here must match splat-transform's readers/materialize:
