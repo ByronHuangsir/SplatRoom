@@ -94,6 +94,9 @@ const registerPreferences = (events: Events, config: SceneConfig, urlArgs: any) 
         { key: 'view.outlineSelection', setCommand: 'view.setOutlineSelection', getDefault: () => false, validate: isBool },
         { key: 'view.selectionColor', setCommand: 'view.setSelectionColor', getDefault: () => true, validate: isBool },
         { key: 'view.markersOnly', setCommand: 'view.setMarkersOnly', getDefault: () => false, validate: isBool },
+        // Document-level autosave behavior. Stored with the other UI preferences
+        // but not serialized into .ssproj.
+        { key: 'doc.autosaveEnabled', setCommand: 'doc.setAutosave', getDefault: () => true, validate: isBool },
         { key: 'grid.visible', setCommand: 'grid.setVisible', urlPath: 'show.grid', getDefault: () => config.show.grid, validate: isBool },
         { key: 'camera.bound', setCommand: 'camera.setBound', urlPath: 'show.bound', getDefault: () => config.show.bound, validate: isBool },
         { key: 'camera.boundDimensions', setCommand: 'camera.setBoundDimensions', urlPath: 'show.boundDimensions', getDefault: () => config.show.boundDimensions, validate: isBool },

@@ -5,6 +5,7 @@ import { AnimationController } from '../animation/animation-controller';
 import type { AudioDocData } from '../audio/audio-manager';
 import { Events } from '../core/events';
 import { BrowserFileSystem, BlobReadSource } from '../io/index';
+import { ElementType } from '../scene/element';
 import { Scene } from '../scene/scene';
 import { Splat } from '../splat/splat';
 import { writeSplatFile } from '../splat/splat-serialize';
@@ -79,9 +80,11 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     let isLoading = false;
     let autosaveRevision = 0;
     let lastAutosaveRevision = 0;
+    let lastSavedRevision = 0;
     let autosavePendingSince = 0;
     let autosaveTimer: number | null = null;
     let autosaveRunning = false;
+    let autosaveEnabled = true;
     let lastSaveDurationMs = 0;
     let busyOperations = 0;
     let autosaveCheckDone = false;
@@ -106,6 +109,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
         clearAutosaveTimer();
         autosaveRevision = 0;
         lastAutosaveRevision = 0;
+        lastSavedRevision = 0;
         autosavePendingSince = 0;
         lastSaveDurationMs = 0;
     };
@@ -377,9 +381,8 @@ const registerDocEvents = (scene: Scene, events: Events) => {
         return withSaveLock(() => loadDocumentInternal(file));
     };
 
-    // 返回是否保存成功：失败时 fire doc.saved 会清空脏标记（scene.dirty），
-    // 导致 Electron 关闭确认被绕过、未保存修改静默丢失。因此仅在成功时
-    // 才允许调用方触发 doc.saved。
+    // 返回是否保存成功：失败时绝不能推进已保存修订号，否则会清空脏标记
+    // （scene.dirty），导致 Electron 关闭确认被绕过、未保存修改静默丢失。
     const saveDocument = async (options: { stream?: FileSystemWritableFileStream, filename?: string, silent?: boolean }): Promise<boolean> => {
         const saveStartedAt = performance.now();
         const silent = options.silent === true;
@@ -537,6 +540,10 @@ const registerDocEvents = (scene: Scene, events: Events) => {
 
     const scheduleAutosave = () => {
         if (isLoading) return;
+        if (!autosaveEnabled) {
+            clearAutosaveTimer();
+            return;
+        }
         if (autosavePendingSince === 0) {
             autosavePendingSince = performance.now();
         }
@@ -549,6 +556,23 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             autosaveTimer = null;
             void runAutosave();
         }, getAutosaveIdleMs());
+    };
+
+    // Persisted user preference (see src/core/preferences.ts). Disabling stops
+    // future automatic writes immediately and leaves manual saving untouched.
+    // existing change history is kept so re-enabling can catch up.
+    const setAutosaveEnabled = (value: boolean) => {
+        const next = value === true;
+        if (autosaveEnabled === next) return;
+        autosaveEnabled = next;
+        events.fire('doc.autosaveEnabled', autosaveEnabled);
+        if (!autosaveEnabled) {
+            clearAutosaveTimer();
+            return;
+        }
+        if (!isLoading && autosaveRevision > lastAutosaveRevision) {
+            scheduleAutosave();
+        }
     };
 
     const noteDocumentChange = () => {
@@ -639,6 +663,12 @@ const registerDocEvents = (scene: Scene, events: Events) => {
             return;
         }
 
+        if (wroteCurrentFile) {
+            // A named/current project write is a real save. A write to the
+            // private recovery file is not: it must not make close prompts go
+            // away for a project the user never saved.
+            lastSavedRevision = Math.max(lastSavedRevision, savedRevision);
+        }
         // A current-project autosave is a real save: clear the unsaved-changes
         // marker, but only if no newer edit arrived while the archive was being
         // written.
@@ -859,6 +889,7 @@ const registerDocEvents = (scene: Scene, events: Events) => {
         }
 
         lastAutosaveRevision = Math.max(lastAutosaveRevision, savedRevision);
+        lastSavedRevision = Math.max(lastSavedRevision, savedRevision);
         if (savedRevision === autosaveRevision) {
             clearAutosaveTimer();
             autosavePendingSince = 0;
@@ -956,6 +987,16 @@ const registerDocEvents = (scene: Scene, events: Events) => {
         return saveAsImpl();
     });
 
+    // Auto-save user preference. The settings panel and the preferences store
+    // both drive this through the same event.
+    events.function('doc.autosaveEnabled', () => autosaveEnabled);
+    events.on('doc.setAutosave', setAutosaveEnabled);
+    // Unsaved-changes predicate: revision advances for every serialized
+    // change (including imports, effects, audio, LUT and timeline settings)
+    // but not for transient selection gestures. A named save advances
+    // lastSavedRevision; the private recovery write alone does not.
+    events.function('doc.dirty', () => autosaveRevision !== lastSavedRevision);
+
     // Every meaningful project change schedules a quiet autosave. Selection
     // operations are not serialized (selection state is intentionally not
     // kept in .ssproj), so they do not create needless archive writes.
@@ -973,8 +1014,20 @@ const registerDocEvents = (scene: Scene, events: Events) => {
     events.on('effects.changed', noteDocumentChange);
     events.on('audio.changed', noteDocumentChange);
     events.on('colorLut.changed', noteDocumentChange);
-    events.on('scene.elementAdded', noteDocumentChange);
-    events.on('scene.elementRemoved', noteDocumentChange);
+    // Only splat additions/removals are serialized in .ssproj. Camera/debug/
+    // helper elements are created during app startup; treating those as
+    // document changes used to write an empty local autosave a couple of
+    // seconds after every launch.
+    events.on('scene.elementAdded', (element: any) => {
+        if (element?.type === ElementType.splat) {
+            noteDocumentChange();
+        }
+    });
+    events.on('scene.elementRemoved', (element: any) => {
+        if (element?.type === ElementType.splat) {
+            noteDocumentChange();
+        }
+    });
     [
         'timeline.frames',
         'timeline.frameRate',

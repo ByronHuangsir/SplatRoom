@@ -152,6 +152,8 @@
   "panel.settings.show-camera-poses": "显示相机",
   "panel.settings.show-camera-info": "显示相机信息",
   "panel.settings.browse-mode": "浏览模式（大模型 60 fps）",
+  "panel.settings.autosave": "自动存档",
+  "panel.settings.autosave-tip": "编辑停止后自动保存。关闭后只能手动保存。",
   "panel.settings.reset": "恢复默认设置",
   "panel.splat-data.position": "位置",
   "panel.splat-data.opacity": "不透明度",

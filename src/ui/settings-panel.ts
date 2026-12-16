@@ -503,6 +503,30 @@ class SettingsPanel extends Container {
             browseToggle.value = value;
         });
 
+        // auto-save: persisted preference, independent of the project file.
+        const autosaveRow = new Container({
+            class: 'settings-panel-row'
+        });
+        const autosaveLabel = new Label({
+            class: 'settings-panel-row-label'
+        });
+        i18n.bindText(autosaveLabel, 'panel.settings.autosave');
+        const autosaveToggle = new BooleanInput({
+            type: 'toggle',
+            class: 'settings-panel-row-toggle',
+            value: events.invoke('doc.autosaveEnabled') !== false
+        });
+        autosaveRow.dom.id = 'settings-autosave-row';
+        autosaveToggle.dom.id = 'settings-autosave-toggle';
+        autosaveRow.append(autosaveLabel);
+        autosaveRow.append(autosaveToggle);
+        autosaveToggle.on('change', (value: boolean) => {
+            events.fire('doc.setAutosave', value);
+        });
+        events.on('doc.autosaveEnabled', (value: boolean) => {
+            autosaveToggle.value = value;
+        });
+
         // graphics backend: WebGL2 or WebGPU. Both render splats (the WebGPU path uses
         // WGSL twins of the custom splat/overlay shaders, see splat-shader-wgsl.ts), so
         // this is a real choice; the device is created on the next start, because the
@@ -630,6 +654,7 @@ class SettingsPanel extends Container {
         this.append(showCameraInfoRow);
         this.append(lodRow);
         this.append(browseRow);
+        this.append(autosaveRow);
         this.append(gpuRow);
         this.append(brushSizeRow);
         this.append(brushThicknessRow);
@@ -841,6 +866,7 @@ class SettingsPanel extends Container {
         tooltips.register(showGridLabel, () => i18n.formatTooltipWithShortcut(i18n.t('panel.settings.show-grid'), shortcut), 'left');
         const cameraInfoShortcut = shortcutManager.formatShortcut('camera.toggleShowInfo');
         tooltips.register(showCameraInfoLabel, () => i18n.formatTooltipWithShortcut(i18n.t('panel.settings.show-camera-info'), cameraInfoShortcut), 'left');
+        tooltips.register(autosaveLabel, () => i18n.t('panel.settings.autosave-tip'), 'left');
         tooltips.register(bgClrPicker, () => i18n.t('panel.settings.background-color'), 'left');
         tooltips.register(selectedClrPicker, () => i18n.t('panel.settings.selected-color'), 'top');
         tooltips.register(unselectedClrPicker, () => i18n.t('panel.settings.unselected-color'), 'top');

@@ -152,6 +152,8 @@
   "panel.settings.show-camera-poses": "카메라 표시",
   "panel.settings.show-camera-info": "카메라 정보 표시",
   "panel.settings.browse-mode": "탐색 모드(대형 모델에서 60 fps)",
+  "panel.settings.autosave": "자동 저장",
+  "panel.settings.autosave-tip": "편집이 멈추면 자동으로 저장합니다. 끄면 수동 저장만 사용합니다.",
   "panel.settings.reset": "기본값으로 재설정",
   "panel.splat-data.position": "위치",
   "panel.splat-data.opacity": "불투명도",

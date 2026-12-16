@@ -152,6 +152,8 @@
   "panel.settings.show-camera-poses": "Mostrar Câmeras",
   "panel.settings.show-camera-info": "Mostrar Info da Câmera",
   "panel.settings.browse-mode": "Modo explorar (60 fps em modelos grandes)",
+  "panel.settings.autosave": "Salvamento automático",
+  "panel.settings.autosave-tip": "Salva automaticamente após as edições. Desative para salvar apenas manualmente.",
   "panel.settings.reset": "Redefinir padrões",
   "panel.splat-data.position": "Posição",
   "panel.splat-data.opacity": "Opacidade",

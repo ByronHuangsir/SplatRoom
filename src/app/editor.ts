@@ -279,12 +279,10 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         return (events.invoke('selection.all') as Splat[]) ?? [];
     };
 
-    let lastExportCursor = 0;
-
     // add unsaved changes warning message.
     window.addEventListener('beforeunload', (e) => {
         if (!events.invoke('scene.dirty')) {
-            // if the undo cursor matches last export, then we have no unsaved changes
+            // no serialized document change since the last save
             return undefined;
         }
 
@@ -311,7 +309,6 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
     events.on('scene.clear', () => {
         scene.clear();
         editHistory.clear();
-        lastExportCursor = 0;
     });
 
     // When a splat is removed from the scene, remove all edit operations that reference it
@@ -413,11 +410,8 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
     });
 
     events.function('scene.dirty', () => {
-        return editHistory.cursor !== lastExportCursor;
-    });
-
-    events.on('doc.saved', () => {
-        lastExportCursor = editHistory.cursor;
+        return events.functions.has('doc.dirty') &&
+            events.invoke('doc.dirty') === true;
     });
 
     // force render on some events

@@ -16,6 +16,10 @@ interface EditOp {
     do(): void | Promise<void>;
     undo(): void | Promise<void>;
     destroy?(): void;
+    /** transient selection state; not part of the serialized document */
+    selectionOnly?: boolean;
+    /** approximate retained bytes, used to bound selection undo history */
+    historyBytes?(): number;
 }
 
 const enum BitOp {
@@ -84,6 +88,10 @@ class StateOp {
     destroy() {
         this.splat = null;
         this.ranges = null;
+    }
+
+    historyBytes(): number {
+        return this.ranges?.data?.byteLength ?? 0;
     }
 }
 
@@ -207,6 +215,10 @@ class SelectOp extends StateOp {
         this.captureRanges();
         return super.do();
     }
+
+    historyBytes(): number {
+        return super.historyBytes() + (this.sel?.byteLength ?? 0);
+    }
 }
 
 class HideSelectionOp extends StateOp {
@@ -318,6 +330,13 @@ class SelectRangeOp implements EditOp {
         this.pre = null;
         this.managed = null;
         this.mask = null;
+    }
+
+    historyBytes(): number {
+        return (this.preMask?.byteLength ?? 0) +
+            (this.mask?.byteLength ?? 0) +
+            (this.managed?.byteLength ?? 0) +
+            (this.pre?.data?.byteLength ?? 0);
     }
 }
 

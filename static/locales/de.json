@@ -152,6 +152,8 @@
   "panel.settings.show-camera-poses": "Kameras anzeigen",
   "panel.settings.show-camera-info": "Kamera-Info anzeigen",
   "panel.settings.browse-mode": "Browsing-Modus (große Modelle: 60 fps)",
+  "panel.settings.autosave": "Automatisch speichern",
+  "panel.settings.autosave-tip": "Speichert nach Änderungen automatisch. Deaktivieren, um nur manuell zu speichern.",
   "panel.settings.reset": "Auf Standard zurücksetzen",
   "panel.splat-data.position": "Position",
   "panel.splat-data.opacity": "Deckkraft",

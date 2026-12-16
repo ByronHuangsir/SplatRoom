@@ -3,6 +3,20 @@ import { EditOp, MultiOp } from './edit-ops';
 import { Events } from './events';
 import { Splat } from '../splat/splat';
 
+// Selection gestures are transient (not part of .ssproj) but each one can hold
+// several full-size masks (3 * splatCount bytes for SelectRangeOp). A long
+// editing session would otherwise keep every selection ever made in memory and
+// eventually starve both picking and export. Keep recent selection undo steps,
+// but bound their total footprint.
+const DEFAULT_SELECTION_HISTORY_BYTES = 64 * 1024 * 1024;
+
+const selectionHistoryBudget = () => {
+    const forcedMB = Number((globalThis as any).__SPLATROOM_SELECTION_HISTORY_MB__);
+    return Number.isFinite(forcedMB) && forcedMB >= 0 ?
+        Math.floor(forcedMB * 1024 * 1024) :
+        DEFAULT_SELECTION_HISTORY_BYTES;
+};
+
 // Check if an operation references a specific splat
 const opReferencesSplat = (op: EditOp, splat: Splat): boolean => {
     // Handle MultiOp by checking nested operations
@@ -33,6 +47,7 @@ class EditHistory {
         events.on('edit.redo', () => this.redo());
         events.on('edit.add', (editOp: EditOp, suppressOp = false) => this.add(editOp, suppressOp));
         events.on('edit.removeForShape', (shape: unknown) => this.removeForShape(shape));
+        events.function('edit.historyStats', () => this.historyStats());
     }
 
     private queue<T>(fn: () => T | Promise<T>): Promise<T> {
@@ -86,6 +101,68 @@ class EditHistory {
             this.fireEvents();
             throw e;
         }
+        this.trimSelectionHistory();
+    }
+
+    /** approximate retained bytes for one history entry */
+    private selectionBytes(op: EditOp): number {
+        if (op.selectionOnly !== true) return 0;
+        return Math.max(0, Math.floor(op.historyBytes?.() ?? 0));
+    }
+
+    /**
+     * Drop only the oldest transient selection entries until the selection
+     * history fits its budget. A trimmed op is deliberately NOT destroy()ed:
+     * the current range-selection gesture (and its live range sliders) may
+     * still hold the op even after it leaves the undo stack; once the gesture
+     * ends it becomes garbage-collectable. Regular edit operations are never
+     * removed by this budget.
+     */
+    private trimSelectionHistory() {
+        let total = 0;
+        for (const op of this.history) {
+            total += this.selectionBytes(op);
+        }
+        const budget = selectionHistoryBudget();
+        if (total <= budget) return;
+
+        const kept: EditOp[] = [];
+        let newCursor = this.cursor;
+        let remaining = total;
+        for (let i = 0; i < this.history.length; i++) {
+            const op = this.history[i];
+            const bytes = this.selectionBytes(op);
+            if (bytes > 0 && remaining > budget) {
+                remaining -= bytes;
+                if (i < this.cursor) {
+                    newCursor--;
+                }
+                continue;
+            }
+            kept.push(op);
+        }
+
+        this.history = kept;
+        this.cursor = newCursor;
+        this.fireEvents();
+    }
+
+    historyStats() {
+        let selectionBytes = 0;
+        let selectionCount = 0;
+        for (const op of this.history) {
+            if (op.selectionOnly === true) {
+                selectionCount++;
+                selectionBytes += this.selectionBytes(op);
+            }
+        }
+        return {
+            length: this.history.length,
+            cursor: this.cursor,
+            selectionCount,
+            selectionBytes,
+            budgetBytes: selectionHistoryBudget()
+        };
     }
 
     /**
